@@ -17,6 +17,11 @@
         "command": "translateLink.translateSelection",
         "title": "翻译选中文本",
         "category": "Translate Link"
+      },
+      {
+        "command": "translateLink.selectTargetLanguage",
+        "title": "选择目标语言",
+        "category": "Translate Link"
       }
     ],
     "menus": {
