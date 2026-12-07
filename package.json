@@ -22,6 +22,11 @@
         "command": "translateLink.selectTargetLanguage",
         "title": "选择目标语言",
         "category": "Translate Link"
+      },
+      {
+        "command": "translateLink.setApiKey",
+        "title": "设置 LLM API Key",
+        "category": "Translate Link"
       }
     ],
     "menus": {
@@ -44,6 +49,16 @@
           "type": "string",
           "default": "auto",
           "description": "源语言代码。设为 auto 时自动检测。"
+        },
+        "translateLink.llm.baseUrl": {
+          "type": "string",
+          "default": "https://api.openai.com/v1",
+          "description": "OpenAI 兼容服务基地址。示例：DeepSeek https://api.deepseek.com/v1，Kimi https://api.moonshot.cn/v1，Ollama http://localhost:11434/v1。默认值仅为示例，请改成自己有额度的服务。"
+        },
+        "translateLink.llm.model": {
+          "type": "string",
+          "default": "gpt-4o-mini",
+          "description": "模型名，需与所选服务匹配。示例：deepseek-chat、moonshot-v1-8k、qwen2.5:7b。默认值仅为示例。"
         }
       }
     }

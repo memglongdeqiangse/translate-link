@@ -78,7 +78,26 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   });
 
-  context.subscriptions.push(statusItem, configWatcher, translateCmd, pickCmd);
+  // API key 只存 SecretStorage，不落盘明文；输入空串视为清除
+  const setKeyCmd = vscode.commands.registerCommand('translateLink.setApiKey', async () => {
+    const key = await vscode.window.showInputBox({
+      prompt: '输入 LLM 服务的 API Key（保存在系统 SecretStorage 中，不会写入 settings.json）',
+      password: true,
+      ignoreFocusOut: true,
+    });
+    if (key === undefined) {
+      return; // 用户取消
+    }
+    if (key.length === 0) {
+      await context.secrets.delete(API_KEY_SECRET);
+      vscode.window.showInformationMessage('已清除 LLM API Key');
+    } else {
+      await context.secrets.store(API_KEY_SECRET, key);
+      vscode.window.showInformationMessage('已保存 LLM API Key');
+    }
+  });
+
+  context.subscriptions.push(statusItem, configWatcher, translateCmd, pickCmd, setKeyCmd);
 }
 
 export function deactivate(): void {}
