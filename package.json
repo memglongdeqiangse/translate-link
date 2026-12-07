@@ -59,6 +59,11 @@
           "type": "string",
           "default": "gpt-4o-mini",
           "description": "模型名，需与所选服务匹配。示例：deepseek-chat、moonshot-v1-8k、qwen2.5:7b。默认值仅为示例。"
+        },
+        "translateLink.llm.apiKey": {
+          "type": "string",
+          "default": "",
+          "description": "LLM 服务的 API Key（明文存储）。建议只放用户级 settings.json，不要放工作区/仓库级 settings（会随代码提交泄露）。留空时改用「设置 LLM API Key」命令存入 SecretStorage；两者都配置时本项优先。"
         }
       }
     }
@@ -66,11 +71,13 @@
   "scripts": {
     "compile": "tsc -p .",
     "watch": "tsc -p . --watch",
-    "test": "tsc -p . && node --test \"test/*.test.mjs\""
+    "test": "tsc -p . && node --test \"test/*.test.mjs\"",
+    "test:extension": "tsc -p . && node out/test/runSuite.js"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/vscode": "^1.94.0",
+    "@vscode/test-electron": "^3.1.0",
     "typescript": "^5.6.0"
   }
 }

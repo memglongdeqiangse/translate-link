@@ -29,21 +29,25 @@
 - 源语言默认自动检测（由 LLM 判断），也可在设置中固定。
 - 对文本长度无限制（受所选服务的上下文窗口约束）。
 
-## API Key 的安全设置
+## API Key 的两种配置方式
 
-Key **不写入 settings.json**，保存在 VSCode 的 SecretStorage（操作系统级凭据存储）中，不落盘明文：
+| 方式 | 怎么配 | 适合 |
+| --- | --- | --- |
+| **settings.json**（优先） | 在设置中填 `translateLink.llm.apiKey` | 图省事、个人机器 |
+| **SecretStorage**（兜底） | 命令面板执行 `Translate Link: 设置 LLM API Key`，密码框粘贴密钥 | 不想落明文 |
 
-1. 命令面板执行 `Translate Link: 设置 LLM API Key`；
-2. 在弹出的密码输入框中粘贴密钥并回车（输入空串则清除已保存的 Key）。
+两者都配置时 settings.json 优先。**安全提醒**：settings.json 里的 Key 是明文，只放用户级 settings（`~/Library/Application Support/Code/User/settings.json` 等），**千万不要放工作区级 `.vscode/settings.json`**——那个文件会随代码提交进 git。
 
-未配置 Key 时翻译会明确提示先运行该命令。使用 Ollama 等本地无需鉴权的服务时，随意设置一个非空 Key 即可（服务端不校验）。
+SecretStorage 走操作系统级凭据存储，不落盘明文；输入空串则清除已保存的 Key。
+
+使用 Ollama 等本地无需鉴权的服务时，两项都不配即可直接用（不发 Authorization 头）。
 
 ## 用法（本地调试）
 
 1. `npm install`
 2. `npm run compile`（或 `npm run watch` 开启增量编译）
 3. 在 VSCode 中打开本目录，按 **F5** 启动 Extension Development Host（会自动先执行构建任务）
-4. 新窗口里先执行 `Translate Link: 设置 LLM API Key` 配好密钥（或在设置里把 baseUrl/model 指向本地 Ollama）
+4. 在用户级 settings.json 里配好 `translateLink.llm.baseUrl` / `model` / `apiKey`（或用命令 `设置 LLM API Key` 存入 SecretStorage）
 5. 打开任意文件，选中一段文本，右键选择 **翻译选中文本**（或命令面板执行 `Translate Link: 翻译选中文本`）
 
 ## 配置
@@ -52,12 +56,13 @@ Key **不写入 settings.json**，保存在 VSCode 的 SecretStorage（操作系
 | --- | --- | --- |
 | `translateLink.llm.baseUrl` | `https://api.openai.com/v1` | OpenAI 兼容服务基地址（示例值，请改成自己的服务） |
 | `translateLink.llm.model` | `gpt-4o-mini` | 模型名（示例值，请与所选服务匹配） |
+| `translateLink.llm.apiKey` | `""` | API Key（明文，见上方安全提醒；留空则用 SecretStorage 里存的） |
 | `translateLink.targetLanguage` | `en` | 目标语言代码，如 `en`、`zh-CN`、`ja`，也可点击状态栏切换 |
 | `translateLink.sourceLanguage` | `auto` | 源语言代码，`auto` 为自动检测 |
 
 ## 错误提示
 
-- 未配置 Key → 提示先运行「设置 LLM API Key」
+- HTTP 401/403 → Key 无效或无权限
 - HTTP 401/403 → Key 无效或无权限
 - HTTP 429 → 请求过于频繁或额度不足
 - 其他 HTTP 错误 → 带具体状态码

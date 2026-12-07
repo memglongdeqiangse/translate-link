@@ -15,7 +15,15 @@ export function activate(context: vscode.ExtensionContext): void {
   const provider = getDefaultProvider({
     getBaseUrl: () => readConfig<string>('llm.baseUrl', 'https://api.openai.com/v1'),
     getModel: () => readConfig<string>('llm.model', 'gpt-4o-mini'),
-    getApiKey: async () => await context.secrets.get(API_KEY_SECRET),
+    // key 读取链：settings.json 显式配置优先（明文、改完即生效），
+    // SecretStorage 兜底（不落明文，用「设置 LLM API Key」命令写入）。
+    getApiKey: async () => {
+      const fromSettings = readConfig<string>('llm.apiKey', '');
+      if (fromSettings.length > 0) {
+        return fromSettings;
+      }
+      return context.secrets.get(API_KEY_SECRET);
+    },
   });
 
   // 状态栏（左侧对齐）：图标 + 目标语言短名，点击切换目标语言
