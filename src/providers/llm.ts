@@ -51,21 +51,21 @@ export function createLlmProvider(deps: LlmDeps): TranslationProvider {
   return {
     name: PROVIDER_NAME,
     async translate(req: TranslateRequest): Promise<TranslateResult> {
-      const apiKey = await deps.getApiKey();
-      if (apiKey === undefined || apiKey.length === 0) {
-        throw new Error('未配置 LLM API Key，请先运行命令「Translate Link: 设置 LLM API Key」');
-      }
       // 去掉末尾斜杠，保证 baseUrl 拼接一次成形
       const baseUrl = deps.getBaseUrl().replace(/\/+$/, '');
+      // key 可选：OpenAI 等云服务要求，Ollama 等本地服务不需要。
+      // 无 key 时不发 Authorization 头，由服务端裁决（云服务返回 401 引导用户配置）。
+      const apiKey = await deps.getApiKey();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (apiKey !== undefined && apiKey.length > 0) {
+        headers.Authorization = `Bearer ${apiKey}`;
+      }
 
       let res: Response;
       try {
         res = await fetch(`${baseUrl}/chat/completions`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${apiKey}`,
-          },
+          headers,
           body: JSON.stringify({
             model: deps.getModel(),
             messages: [
