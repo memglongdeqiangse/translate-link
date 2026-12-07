@@ -6,8 +6,12 @@ import * as vscode from 'vscode';
  * 由 @vscode/test-electron 加载，导出 run()。
  */
 export async function run(): Promise<void> {
-  // 扩展在本测试模块加载前已被宿主激活（extensionTestsPath 机制）。
-  // 激活失败时宿主会先在报错通知里给出原因，这里断言命令真的注册成功。
+  // 扩展不会自动激活：本扩展没有显式 activationEvents，靠 VSCode 1.74+ 的
+  // 命令隐式激活，而测试环境里无人打开命令面板。必须先显式 activate()，
+  // 否则命令尚未 registerCommand，断言必失败。
+  const ext = vscode.extensions.getExtension('zhanglei35.translate-link');
+  assert.ok(ext !== undefined, '扩展未被宿主加载');
+  await ext.activate();
 
   const commands = await vscode.commands.getCommands(true);
   for (const id of [
