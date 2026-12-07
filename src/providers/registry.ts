@@ -1,12 +1,10 @@
 import type { TranslationProvider } from '../types.js';
-import { mymemory } from './mymemory.js';
+import { createLlmProvider, type LlmDeps } from './llm.js';
 
-/** 已注册的翻译引擎表，key 为引擎名。新增引擎在此登记即可。 */
-export const providers: Record<string, TranslationProvider> = {
-  [mymemory.name]: mymemory,
-};
-
-/** 默认引擎。 */
-export function getDefaultProvider(): TranslationProvider {
-  return mymemory;
+/**
+ * 构造默认翻译引擎。LLM 引擎需要外部依赖（API key、服务配置），
+ * 由 UI 层注入；未来新增引擎时在此登记，不写 if/else 分支选择。
+ */
+export function getDefaultProvider(deps: LlmDeps): TranslationProvider {
+  return createLlmProvider(deps);
 }

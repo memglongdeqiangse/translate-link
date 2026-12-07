@@ -8,8 +8,15 @@ function readConfig<T>(key: string, fallback: T): T {
   return vscode.workspace.getConfiguration('translateLink').get<T>(key, fallback);
 }
 
+/** SecretStorage 中的 API key 存储名。 */
+export const API_KEY_SECRET = 'translateLink.llm.apiKey';
+
 export function activate(context: vscode.ExtensionContext): void {
-  const provider = getDefaultProvider();
+  const provider = getDefaultProvider({
+    getBaseUrl: () => readConfig<string>('llm.baseUrl', 'https://api.openai.com/v1'),
+    getModel: () => readConfig<string>('llm.model', 'gpt-4o-mini'),
+    getApiKey: async () => await context.secrets.get(API_KEY_SECRET),
+  });
 
   // 状态栏（左侧对齐）：图标 + 目标语言短名，点击切换目标语言
   const statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
