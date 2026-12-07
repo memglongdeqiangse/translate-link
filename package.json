@@ -1,0 +1,56 @@
+{
+  "name": "translate-link",
+  "displayName": "Translate Link",
+  "version": "0.1.0",
+  "publisher": "zhanglei35",
+  "description": "选中即译：选中文本或光标词一键翻译，支持复制译文、替换原文。",
+  "engines": {
+    "vscode": "^1.94.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "translateLink.translateSelection",
+        "title": "翻译选中文本",
+        "category": "Translate Link"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "translateLink.translateSelection",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Translate Link",
+      "properties": {
+        "translateLink.targetLanguage": {
+          "type": "string",
+          "default": "en",
+          "description": "目标语言代码，如 en、zh-CN、ja。状态栏点击可切换。"
+        },
+        "translateLink.sourceLanguage": {
+          "type": "string",
+          "default": "auto",
+          "description": "源语言代码。设为 auto 时自动检测。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -p . --watch",
+    "test": "tsc -p . && node --test test/"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.94.0",
+    "typescript": "^5.6.0"
+  }
+}
