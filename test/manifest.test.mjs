@@ -37,3 +37,13 @@ test('配置 translateLink.markdown.concurrency 已声明,默认 4,带中文说�
   assert.equal(prop.default, 4);
   assert.match(prop.description, /并发/);
 });
+
+test('配置 translateLink.markdown.confirmThreshold 已声明,默认 300,说明 0 = 关闭确认', () => {
+  const prop =
+    manifest.contributes.configuration.properties['translateLink.markdown.confirmThreshold'];
+  assert.ok(prop !== undefined, 'configuration 应包含 translateLink.markdown.confirmThreshold');
+  assert.equal(prop.type, 'number');
+  assert.equal(prop.default, 300);
+  assert.match(prop.description, /确认/);
+  assert.match(prop.description, /0/);
+});

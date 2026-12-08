@@ -107,6 +107,12 @@ export async function run(): Promise<void> {
       4,
       'markdown.concurrency 默认值应为 4',
     );
+    // 成本确认阈值(T7):默认 300;0 = 关闭确认由 manifest description 与纯函数单测保证
+    assert.equal(
+      cfg.inspect<number>('markdown.confirmThreshold')?.defaultValue,
+      300,
+      'markdown.confirmThreshold 默认值应为 300',
+    );
 
     // 临时 Markdown 源文件：结构保护元素(代码块/front matter)+ 可翻译文本
     const tmpDir = path.join(os.tmpdir(), `translate-link-t2-${Date.now()}`);
