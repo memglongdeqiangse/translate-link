@@ -64,6 +64,16 @@
           "type": "string",
           "default": "",
           "description": "LLM 服务的 API Key（明文存储）。建议只放用户级 settings.json，不要放工作区/仓库级 settings（会随代码提交泄露）。留空时改用「设置 LLM API Key」命令存入 SecretStorage；两者都配置时本项优先。"
+        },
+        "translateLink.hover.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "悬停翻译开关：选中（双击选词或拖选）后鼠标停在选区上，直接显示翻译卡片，无需右键或命令面板。"
+        },
+        "translateLink.hover.selectionOnly": {
+          "type": "boolean",
+          "default": true,
+          "description": "选区门控（默认开）：仅当选区包含鼠标位置时才触发悬停翻译，避免鼠标扫过代码就发起 LLM 调用。关闭后悬停任意词也会翻译，token 消耗会显著增加。"
         }
       }
     }

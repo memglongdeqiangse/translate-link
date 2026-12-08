@@ -1,8 +1,10 @@
 import * as vscode from 'vscode';
+import { SingleFlightCache } from './cache.js';
+import { registerHoverFeature } from './hover.js';
 import { languageLabel, languageShort, languages } from './languages.js';
 import { getDefaultProvider } from './providers/registry.js';
 import { getTranslatableSelection } from './selection.js';
-import type { LangCode, TranslateResult } from './types.js';
+import type { LangCode, TranslateRequest, TranslateResult } from './types.js';
 
 function readConfig<T>(key: string, fallback: T): T {
   return vscode.workspace.getConfiguration('translateLink').get<T>(key, fallback);
@@ -24,6 +26,45 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       return context.secrets.get(API_KEY_SECRET);
     },
+  });
+
+  // 翻译结果缓存（单飞 + LRU 256 条）：命令与 hover 共用。
+  // key 含 baseUrl/model：换服务/换模型后缓存自动失效。
+  const cache = new SingleFlightCache<TranslateResult>(256);
+  // 输出日志：排查「卡在哪」的第一现场（翻译发起 / 耗时 / 失败原因）
+  const channel = vscode.window.createOutputChannel('Translate Link');
+  const brief = (s: string): string => (s.length > 60 ? `${s.slice(0, 60)}…` : s);
+  const translateCached = (req: TranslateRequest): Promise<TranslateResult> => {
+    const base = readConfig<string>('llm.baseUrl', '');
+    const model = readConfig<string>('llm.model', '');
+    return cache.getOrLoad(`${base}|${model}|${req.from}|${req.to}|${req.text}`, async () => {
+      const started = Date.now();
+      channel.appendLine(`[发起] ${req.from}→${req.to}「${brief(req.text)}」`);
+      try {
+        const result = await provider.translate(req);
+        channel.appendLine(`[完成] ${Date.now() - started}ms「${brief(result.translated)}」`);
+        return result;
+      } catch (err) {
+        channel.appendLine(
+          `[失败] ${Date.now() - started}ms：${err instanceof Error ? err.message : String(err)}`,
+        );
+        throw err;
+      }
+    });
+  };
+
+  // 悬停翻译：选区门控（默认开）+ 回退链「选区 > 光标词」
+  registerHoverFeature(context, {
+    isEnabled: () => readConfig<boolean>('hover.enabled', true),
+    isSelectionOnly: () => readConfig<boolean>('hover.selectionOnly', true),
+    getSourceLanguage: () => readConfig<LangCode>('sourceLanguage', 'auto'),
+    getTargetLanguage: () => readConfig<LangCode>('targetLanguage', 'en'),
+    translate: (text) =>
+      translateCached({
+        text,
+        from: readConfig<LangCode>('sourceLanguage', 'auto'),
+        to: readConfig<LangCode>('targetLanguage', 'en'),
+      }),
   });
 
   // 状态栏（左侧对齐）：图标 + 目标语言短名，点击切换目标语言
@@ -58,7 +99,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     let result: TranslateResult;
     try {
-      result = await provider.translate({ text: selection.text, from, to });
+      result = await translateCached({ text: selection.text, from, to });
     } catch (err) {
       // provider 边界已给出具体原因（网络错误 / 非 200 状态 / 配额用尽 / 超长文本）
       vscode.window.showErrorMessage(err instanceof Error ? err.message : `翻译失败：${String(err)}`);
@@ -105,7 +146,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   });
 
-  context.subscriptions.push(statusItem, configWatcher, translateCmd, pickCmd, setKeyCmd);
+  context.subscriptions.push(statusItem, configWatcher, translateCmd, pickCmd, setKeyCmd, channel);
 }
 
 export function deactivate(): void {}

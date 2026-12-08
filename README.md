@@ -18,6 +18,13 @@
 
 ## 功能
 
+- **悬停翻译**：选中（双击选词或拖选）后鼠标停在选区上，直接弹出翻译卡片，无需右键或命令面板：
+  - 卡片头部带 **复制**、**替换** 按钮（替换 = 用译文改写编辑器里的选区原文）；
+  - 默认开启**选区门控**（`translateLink.hover.selectionOnly`）：只有选区在鼠标下方时才触发，鼠标扫过代码不会发起 LLM 调用；关闭后悬停任意词也翻译，token 消耗显著增加；
+  - 译文带 LRU 缓存 + 并发合并（同一段文本并发只请求一次），重复悬停不重复计费；
+  - 悬停等待期间鼠标微动会让 VSCode 取消重发请求——此时**不掐断进行中的 LLM 请求**（否则秒级延迟永远等不完），而是让它后台完成并进缓存，鼠标停稳后立刻命中；
+  - 请求 30 秒超时：服务挂死时弹出错误卡片，而不是无限转圈；
+  - 默认关闭推理模型的思考（翻译用不到推理，请求带 `enable_thinking: false` 与 `reasoning_effort: "none"`，延迟约减半）。严格网关（如 OpenAI 官方）对未知字段报 400 时会自动去掉这些参数重试一次。
 - 命令 `翻译选中文本`（命令面板或编辑器右键菜单均可触发）：
   - 优先翻译编辑器中选中的文本；
   - 没有选中时，取光标所在的词；
@@ -49,6 +56,7 @@ SecretStorage 走操作系统级凭据存储，不落盘明文；输入空串则
 3. 在 VSCode 中打开本目录，按 **F5** 启动 Extension Development Host（会自动先执行构建任务）
 4. 在用户级 settings.json 里配好 `translateLink.llm.baseUrl` / `model` / `apiKey`（或用命令 `设置 LLM API Key` 存入 SecretStorage）
 5. 打开任意文件，选中一段文本，右键选择 **翻译选中文本**（或命令面板执行 `Translate Link: 翻译选中文本`）
+6. 悬停翻译：双击选词或拖选后，鼠标停在选区上即弹出翻译卡片
 
 ## 配置
 
@@ -57,19 +65,25 @@ SecretStorage 走操作系统级凭据存储，不落盘明文；输入空串则
 | `translateLink.llm.baseUrl` | `https://api.openai.com/v1` | OpenAI 兼容服务基地址（示例值，请改成自己的服务） |
 | `translateLink.llm.model` | `gpt-4o-mini` | 模型名（示例值，请与所选服务匹配） |
 | `translateLink.llm.apiKey` | `""` | API Key（明文，见上方安全提醒；留空则用 SecretStorage 里存的） |
+| `translateLink.hover.enabled` | `true` | 悬停翻译开关 |
+| `translateLink.hover.selectionOnly` | `true` | 选区门控：仅当选区包含鼠标位置时才触发悬停翻译（关掉后悬停任意词都翻译，token 消耗大增） |
 | `translateLink.targetLanguage` | `en` | 目标语言代码，如 `en`、`zh-CN`、`ja`，也可点击状态栏切换 |
 | `translateLink.sourceLanguage` | `auto` | 源语言代码，`auto` 为自动检测 |
 
 ## 错误提示
 
-- HTTP 401/403 → Key 无效或无权限
+- HTTP 400 → baseUrl 与 model 可能不匹配（若是网关不认识禁思考参数导致的 400，会自动去参重试一次）
 - HTTP 401/403 → Key 无效或无权限
 - HTTP 429 → 请求过于频繁或额度不足
+- 30 秒无响应 → 超时提示，检查网络或服务状态
 - 其他 HTTP 错误 → 带具体状态码
 - 响应缺 `choices` 或 `content` 为空 → 提示模型未返回译文
 - 连不上服务 → 提示无法连接 baseUrl
+
+排查「卡在哪」可看输出面板的 **Translate Link** 频道：每次翻译的发起、耗时与失败原因都有日志。
 
 ## 开发
 
 - `npm run compile`：TypeScript 编译（strict 模式）
 - `npm test`：编译后运行 `node --test` 单元测试（纯逻辑，不打真实网络）
+- `npm run test:extension`：扩展宿主内集成测试（`@vscode/test-electron` 拉起独立 VSCode 实例，验证命令注册、配置默认值与悬停行为；fixture workspace 把 baseUrl 指向 `127.0.0.1:1`，不依赖外网即可确定性走完错误分支）
