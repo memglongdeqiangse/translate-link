@@ -667,6 +667,43 @@ export async function run(): Promise<void> {
         peak <= 2,
         `多文档共享全局并发上限，峰值应 ≤ 2（实际 ${peak}）`,
       );
+
+      // -- 5. 成本确认取消：块数超阈值、用户取消 → 不开预览、零 LLM 请求 --
+      // 命令弹「翻译/取消」通知后挂起等待用户；notifications.clearAll 清掉这枚
+      // 通知 = 用户直接关掉（代码语义等同点「取消」，挂起的 promise resolve
+      // undefined）。命令应就此返回，且慢 server 连接计数不变（零翻译调用）、
+      // 预览标签为零（无预览打开）
+      await closeAllPreviewTabs();
+      // 前一轮(-- 4)收尾:预览关闭后不再取新号,但已进全局闸门排队的请求
+      // 仍会发出(server 计数随后增长)。等活跃连接清零再留 1 秒给队列残余
+      // 落地,基线才干净——否则「取消零请求」会把收尾残余误判为取消路径发的
+      await waitFor('前一轮在途请求清零', () => (active === 0 ? true : undefined), 10_000);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      assert.equal(active, 0, '取消路径基线时刻不应有在途请求');
+      await cfg2.update('markdown.confirmThreshold', 2, vscode.ConfigurationTarget.Workspace);
+      const docCancel = await writeMd(
+        'cancel.md',
+        'cancel one\n\ncancel two\n\ncancel three\n',
+      );
+      const connectionsBeforeCancel = connections;
+      const cancelCmd = vscode.commands
+        .executeCommand('translateLink.openMarkdownPreview', docCancel)
+        .then(() => undefined);
+      // 等通知弹出（命令进入挂起等待用户）：解析与弹通知均为快操作，
+      // 给足余量再关，确保关的是这枚确认通知
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await vscode.commands.executeCommand('notifications.clearAll');
+      await withTimeout('成本确认取消（关通知）后命令应返回', 10_000, () => cancelCmd);
+      // 等一个超过防抖/异步余量的窗口：误开的预览或误发的请求都会在此显现
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      assert.equal(
+        connections,
+        connectionsBeforeCancel,
+        `成本确认取消后不应发起任何 LLM 请求（取消前 ${connectionsBeforeCancel}，现在 ${connections}）`,
+      );
+      assert.equal(previewTabs().length, 0, '成本确认取消后不应打开预览标签');
+      // 低阈值只为覆盖取消路径，用完恢复
+      await cfg2.update('markdown.confirmThreshold', undefined, vscode.ConfigurationTarget.Workspace);
     } finally {
       // 恢复 workspace 配置：显式值写回、未设置项删除 override（不弄脏 fixture）
       await cfg2.update('llm.baseUrl', originalBaseUrl, vscode.ConfigurationTarget.Workspace);

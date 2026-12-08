@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { countRequestableBlocks, shouldConfirmBlockCount } from './markdown/confirm.js';
+import { confirmProceed, countRequestableBlocks } from './markdown/confirm.js';
 import {
   createMarkdownPreviewSession,
   type MarkdownPreviewSession,
@@ -388,19 +388,17 @@ export function registerMarkdownPreviewFeature(
         return;
       }
       // 成本确认(仅首开路径):先纯解析统计可翻译块数(不发任何请求),
-      // 超过阈值时弹确认;块数即预计请求数(逐块独立送翻)
+      // 超过阈值时经确认门弹「翻译/取消」;点「取消」(或直接关掉通知)→
+      // 本次不开预览、不发任何请求;下次执行命令重新询问(语义见 markdown/confirm.ts)
       const sourceDoc = await vscode.workspace.openTextDocument(source);
       const blockCount = countRequestableBlocks(parseMarkdownSegments(sourceDoc.getText()));
-      if (shouldConfirmBlockCount(blockCount, deps.getConfirmThreshold())) {
-        const proceed = await vscode.window.showInformationMessage(
-          `此文档约 ${blockCount} 个可翻译块,将发起 ${blockCount} 次 LLM 请求,是否继续?`,
-          '翻译',
-          '取消',
-        );
-        if (proceed !== '翻译') {
-          // 取消(或直接关掉通知):本次不开预览、不发任何请求;下次执行命令重新询问
-          return;
-        }
+      const proceed = await confirmProceed(
+        blockCount,
+        deps.getConfirmThreshold(),
+        (message, items) => vscode.window.showInformationMessage(message, ...items),
+      );
+      if (!proceed) {
+        return;
       }
       await openPreviewTab(key, previewUri);
     },

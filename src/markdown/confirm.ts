@@ -24,3 +24,39 @@ export function shouldConfirmBlockCount(blockCount: number, threshold: number): 
 export function countRequestableBlocks(segments: readonly MdSegment[]): number {
   return collectJobs(segments).length;
 }
+
+/**
+ * 成本确认的询问入口(注入便于单测):展示确认消息与「翻译/取消」按钮,
+ * 返回所点按钮文案;用户直接关掉通知时 resolve undefined。
+ * 真实实现是 vscode.window.showInformationMessage(适配层接线)。
+ */
+export type AskProceed = (
+  message: string,
+  items: readonly string[],
+) => PromiseLike<string | undefined>;
+
+/** 确认门按钮:点「翻译」继续开翻,点「取消」(或关通知)中止。 */
+const CONFIRM_ITEMS = ['翻译', '取消'] as const;
+
+/** 确认门消息:块数即预计 LLM 请求数(逐块独立送翻)。 */
+function confirmMessage(blockCount: number): string {
+  return `此文档约 ${blockCount} 个可翻译块,将发起 ${blockCount} 次 LLM 请求,是否继续?`;
+}
+
+/**
+ * 成本确认门(纯逻辑,询问入口注入):不超阈值(含阈值关闭)直接放行、
+ * 零询问;超阈值弹「翻译/取消」确认,点「翻译」放行,点「取消」或直接
+ * 关掉通知返回 false——调用方据此中止:本次不开预览、不发任何请求,
+ * 下次执行命令重新询问。
+ */
+export async function confirmProceed(
+  blockCount: number,
+  threshold: number,
+  ask: AskProceed,
+): Promise<boolean> {
+  if (!shouldConfirmBlockCount(blockCount, threshold)) {
+    return true; // 不超阈值(或阈值关闭):直接开翻,不打断用户
+  }
+  const proceed = await ask(confirmMessage(blockCount), [...CONFIRM_ITEMS]);
+  return proceed === '翻译';
+}
