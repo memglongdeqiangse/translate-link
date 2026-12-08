@@ -1,8 +1,7 @@
 .vscode/**
+.vscode-test/**
 src/**
 test/**
 node_modules/**
 .gitignore
 out/test/**
-test/**
-src/**
