@@ -201,4 +201,140 @@ export async function run(): Promise<void> {
     // 端到端：执行命令应打开锁定预览（markdown.showLockedPreviewToSide）且不抛错
     await vscode.commands.executeCommand('translateLink.openMarkdownPreview', mdUri);
   }
+
+  // ==== Markdown 翻译预览 T5：相对资源映射（只读 FileSystemProvider + 锁定预览不被劫持）====
+  {
+    // fixture：带相对路径图片的 md、本地图片字节、另一个 md（预览劫持对照用）
+    const tmpDir = path.join(os.tmpdir(), `translate-link-t5-${Date.now()}`);
+    const imgBytes = Buffer.from('89504e470d0a1a0a0000000d4948445200', 'hex'); // PNG 魔数，非文本资源
+    const mdUri = vscode.Uri.file(path.join(tmpDir, 'doc.md'));
+    const imgUri = vscode.Uri.file(path.join(tmpDir, 'pic.png'));
+    const otherMdUri = vscode.Uri.file(path.join(tmpDir, 'other.md'));
+    await vscode.workspace.fs.createDirectory(vscode.Uri.file(tmpDir));
+    await vscode.workspace.fs.writeFile(imgUri, imgBytes);
+    await vscode.workspace.fs.writeFile(
+      mdUri,
+      Buffer.from('# Title\n\n![pic](pic.png)\n', 'utf8'),
+    );
+    await vscode.workspace.fs.writeFile(otherMdUri, Buffer.from('# Other\n', 'utf8'));
+
+    const previewUri = buildPreviewUri(mdUri);
+    // 预览里解析出的相对路径图片 URI：同一 scheme、无 query、path 为资源绝对路径
+    const resourceUri = vscode.Uri.from({
+      scheme: MARKDOWN_PREVIEW_SCHEME,
+      path: path.join(tmpDir, 'pic.png'),
+    });
+
+    // 资源 URI 读取映射到对应本地文件（预览不裂图的机制前提，AC：相对路径图片）
+    // 比较 Buffer 内容：assert.deepEqual 严格区分 Buffer 与 Uint8Array 原型
+    const mapped = Buffer.from(await vscode.workspace.fs.readFile(resourceUri));
+    assert.ok(mapped.equals(imgBytes), '译文 scheme 下的资源 URI 读取应映射到对应本地文件');
+
+    // 译文文档本身（带 query）：fs.readFile 委托内容提供方，与虚拟文档文本一致
+    const doc = await vscode.workspace.openTextDocument(previewUri);
+    const viaFs = Buffer.from(await vscode.workspace.fs.readFile(previewUri)).toString('utf8');
+    assert.equal(viaFs, doc.getText(), 'readFile(译文 URI) 应返回译文快照（委托内容提供方）');
+
+    // stat：译文 URI 为普通文件且 size 为快照字节数；资源 URI 的 stat 映射本地文件
+    const previewStat = await vscode.workspace.fs.stat(previewUri);
+    assert.equal(previewStat.type, vscode.FileType.File, '译文 URI 的 stat 应为 File');
+    assert.equal(previewStat.size, Buffer.byteLength(doc.getText(), 'utf8'), '译文 URI size 应匹配快照');
+    const imgStat = await vscode.workspace.fs.stat(resourceUri);
+    assert.equal(imgStat.size, imgBytes.length, '资源 URI 的 stat 应映射本地文件');
+
+    // 写操作被拒绝（只读）：对译文 URI 与资源 URI 均不可写/删/建目录/改名
+    const isNoPermissions = (err: unknown): boolean => {
+      const e = err as { name?: string; message?: string };
+      return /NoPermissions/i.test(`${e.name ?? ''} ${e.message ?? ''}`);
+    };
+    // vscode API 返回 Thenable，包 Promise 供 assert.rejects 消费
+    const rejectsNoPermissions = (op: () => Thenable<unknown>, msg: string): Promise<void> =>
+      assert.rejects(() => Promise.resolve(op()), isNoPermissions, msg);
+    await rejectsNoPermissions(
+      () => vscode.workspace.fs.writeFile(resourceUri, new Uint8Array([0])),
+      '写资源 URI 应被拒绝（NoPermissions）',
+    );
+    await rejectsNoPermissions(
+      () => vscode.workspace.fs.writeFile(previewUri, new Uint8Array([0])),
+      '写译文 URI 应被拒绝（NoPermissions）',
+    );
+    await rejectsNoPermissions(
+      () => vscode.workspace.fs.delete(resourceUri),
+      '删除资源应被拒绝（NoPermissions）',
+    );
+    await rejectsNoPermissions(
+      () =>
+        vscode.workspace.fs.createDirectory(
+          vscode.Uri.from({ scheme: MARKDOWN_PREVIEW_SCHEME, path: path.join(tmpDir, 'newdir') }),
+        ),
+      '创建目录应被拒绝（NoPermissions）',
+    );
+    await rejectsNoPermissions(
+      () =>
+        vscode.workspace.fs.rename(
+          resourceUri,
+          vscode.Uri.from({ scheme: MARKDOWN_PREVIEW_SCHEME, path: path.join(tmpDir, 'renamed.png') }),
+        ),
+      '重命名应被拒绝（NoPermissions）',
+    );
+
+    // readFile(译文 URI) 后约 300ms 延迟 fire 一次变更：预览 tab 从隐藏恢复可见时 webview 重读的兜底刷新。
+    // VSCode 对内容未变的文档不发 change 事件，故先用编辑器改源文档（文档池即时更新，
+    // fs.writeFile 走 file watcher 有延迟）使快照真实变化，再观察虚拟文档的变更事件
+    {
+      await vscode.workspace.openTextDocument(previewUri); // 装载虚拟文档（快照 = 修改前内容）
+      const sourceDoc = await vscode.workspace.openTextDocument(mdUri);
+      await vscode.window.showTextDocument(sourceDoc);
+      const edit = new vscode.WorkspaceEdit();
+      edit.insert(mdUri, new vscode.Position(sourceDoc.lineCount, 0), '\nNew tail.\n');
+      await vscode.workspace.applyEdit(edit);
+      let refired = false;
+      const sub = vscode.workspace.onDidChangeTextDocument((e) => {
+        if (e.document.uri.toString() === previewUri.toString()) {
+          refired = true;
+        }
+      });
+      await vscode.workspace.fs.readFile(previewUri);
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      sub.dispose();
+      assert.ok(refired, 'readFile(译文 URI) 后应延迟 fire 一次变更事件（约 300ms）');
+    }
+
+    // 锁定预览打开（源编辑器可见），切换到另一个 markdown 编辑器后预览不被劫持
+    {
+      const sourceDoc = await vscode.workspace.openTextDocument(mdUri);
+      await vscode.window.showTextDocument(sourceDoc);
+      await vscode.commands.executeCommand('translateLink.openMarkdownPreview', mdUri);
+      await new Promise((resolve) => setTimeout(resolve, 800)); // 等预览 webview tab 建立
+
+      // 同步滚动的绑定前提：译文 URI 的 path 与源文件绝对路径一致（内置预览按 fsPath 匹配联动）
+      assert.equal(previewUri.path, mdUri.path, '译文 URI path 应与源文件一致');
+
+      // tab.input 是 RPC 传来的纯数据对象（TabInputWebview 形态），viewType 形如
+      // 'mainThreadWebview-markdown.preview'，不能按 instanceof / 全等匹配
+      const previewTabs = (): vscode.Tab[] =>
+        vscode.window.tabGroups.all
+          .flatMap((g) => g.tabs)
+          .filter(
+            (t) => (t.input as { viewType?: string } | undefined)?.viewType?.endsWith('markdown.preview'),
+          );
+      const tabs = previewTabs();
+      assert.ok(tabs.length > 0, '执行命令后应存在 markdown 预览 tab（锁定模式打开）');
+      assert.ok(
+        tabs.some((t) => t.label.includes('doc.md')),
+        `预览 tab 应绑定 doc.md：实际 label=[${tabs.map((t) => t.label).join(', ')}]`,
+      );
+
+      // 锁定模式验证：切换到另一个 markdown 编辑器，预览 tab 不消失且仍绑定 doc.md（非锁定预览会被劫持换内容）
+      const otherDoc = await vscode.workspace.openTextDocument(otherMdUri);
+      await vscode.window.showTextDocument(otherDoc);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const tabsAfter = previewTabs();
+      assert.ok(tabsAfter.length > 0, '切换编辑器后预览 tab 不应消失');
+      assert.ok(
+        tabsAfter.some((t) => t.label.includes('doc.md')),
+        `锁定预览不随编辑器切换被劫持：实际 label=[${tabsAfter.map((t) => t.label).join(', ')}]`,
+      );
+    }
+  }
 }
