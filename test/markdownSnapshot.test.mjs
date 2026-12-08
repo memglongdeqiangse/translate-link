@@ -174,3 +174,60 @@ test('未翻译:空译文表时快照无损还原原文(含结构保护与前缀
   const snapshot = buildSnapshot(segments, new Map());
   assert.equal(snapshot, source);
 });
+
+test('未翻译:含行内保护元素的行也无损还原(行内代码/链接/图片/粗体标记)', () => {
+  const source = [
+    'Use the `foo` command in [the docs](https://example.com) now.',
+    '',
+    'This line has **bold** and *italic* and ![img](pic.png).',
+  ].join('\n');
+  const segments = parseMarkdownSegments(source);
+  assert.equal(buildSnapshot(segments, new Map()), source);
+});
+
+test('链接回填:显示文本替换为译文,URL 原样保留(半角不变全角)', () => {
+  const segments = parseMarkdownSegments('See [the docs](https://example.com/a?b=1) now');
+  // 3 个可翻片段:See / the docs / now → 译文 3 行逐片段回填,
+  // 原片段首尾空白按排版补回,URL 原样保留在保护片段里
+  const translations = new Map([[0, { state: 'translated', translated: '参见\n文档\n现在' }]]);
+  assert.equal(buildSnapshot(segments, translations), '参见 [文档](https://example.com/a?b=1) 现在');
+});
+
+test('行内代码回填:代码原样出现在译文中,两侧译文填充', () => {
+  const segments = parseMarkdownSegments('Use the `foo --bar` command here');
+  const translations = new Map([[0, { state: 'translated', translated: '使用\n命令' }]]);
+  assert.equal(buildSnapshot(segments, translations), '使用 `foo --bar` 命令');
+});
+
+test('粗体回填:标记与译文紧贴,标记内不被插空格(**原因:** 不会变 ** 原因:**)', () => {
+  const segments = parseMarkdownSegments('**Reason:** something went wrong');
+  // 片段:Reason: / something went wrong → 译文行首尾不加空格
+  const translations = new Map([[0, { state: 'translated', translated: '原因:\n某处出错了' }]]);
+  assert.equal(buildSnapshot(segments, translations), '**原因:** 某处出错了');
+});
+
+test('行内保护块的译文行数少于片段数:前面的片段得译文,耗尽后保留原文', () => {
+  const segments = parseMarkdownSegments('See [the docs](https://example.com) now');
+  // 3 个可翻片段,译文只有 2 行:第三个片段( now)无译文,保留原文
+  const translations = new Map([[0, { state: 'translated', translated: '参见\n文档' }]]);
+  assert.equal(buildSnapshot(segments, translations), '参见 [文档](https://example.com) now');
+});
+
+test('行内保护块的译文行数多于片段数:末片段吸收余下全部行,不丢译文', () => {
+  const segments = parseMarkdownSegments('Use the `foo` command here');
+  // 2 个可翻片段,译文 3 行:前 1 片段 1 行,末片段吸收余下 2 行
+  const translations = new Map([[0, { state: 'translated', translated: '使用\n命令\n这里' }]]);
+  assert.equal(buildSnapshot(segments, translations), '使用 `foo` 命令\n这里');
+});
+
+test('混合块:结构前缀与行内保护并存,逐片段回填,片段间空白保真', () => {
+  const source = '- item with `code` inside\n- [link text](https://a.com) item';
+  const segments = parseMarkdownSegments(source);
+  // 可翻片段(扁平序):item with / inside / link text / item → 译文 4 行逐片段回填
+  // 译文不带空格时,按原片段首尾空白补回,保护片段不与译文粘连
+  const translations = new Map([[0, { state: 'translated', translated: '项\n内部\n链接文本\n项' }]]);
+  assert.equal(
+    buildSnapshot(segments, translations),
+    '- 项 `code` 内部\n- [链接文本](https://a.com) 项',
+  );
+});

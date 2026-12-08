@@ -28,6 +28,11 @@ import type { TranslateResult } from './types.js';
  * - **过期任务丢弃(#7)**:每次重翻建新轮并递增代次,旧轮任务的迟到回调
  *   直接丢弃——翻译进行中编辑源文档不会发生段索引漂移污染与幽灵刷新
  *   (调度细节见 markdown/follow.ts)。
+ * - 同一 scheme 上另注册**只读 `FileSystemProvider`**(双 provider 各司其职):
+ *   带 query 的 URI(译文文档本身)`readFile`/`stat` 走译文快照(与内容提供方同源);
+ *   无 query 的资源 URI(预览里解析出的相对路径图片等)映射回本地磁盘读取
+ *   ——译文 URI 的 path 与源文件一致,相对资源因此落在同 scheme 下且路径可直映射,
+ *   预览图片不裂。写操作一律抛 `FileSystemError.NoPermissions`。
  * - 译文 URI 的 path 与源文件绝对路径一致(内置预览据此同步滚动),
  *   源 URI 放 query(URL 编码)。
  * - 打开方式:`openTextDocument(译文URI)` 装载虚拟文档,再执行内置 Markdown
@@ -36,8 +41,6 @@ import type { TranslateResult } from './types.js';
  * - 成本确认(#6):命令执行时先纯解析统计可翻译块数(不发请求),超过
  *   `markdown.confirmThreshold`(默认 300)时弹「翻译/取消」确认,取消则
  *   本次不开预览、不发任何请求;阈值 0 关闭确认。
- *
- * 不做:不注册 FileSystemProvider(资源映射是 #5,图片裂可接受)。
  */
 
 /** 虚拟译文文档的 URI scheme。 */
@@ -75,6 +78,29 @@ export function registerMarkdownPreviewFeature(
   // 全局并发闸门:多文档同时预览时总并发仍受配置约束
   const gate = createConcurrencyGate(deps.getConcurrency);
   const change = new vscode.EventEmitter<vscode.Uri>();
+  // FileSystemProvider 的文件变更事件:从不 fire(见 fsProvider.onDidChangeFile 注释)
+  const fileChange = new vscode.EventEmitter<vscode.FileChangeEvent[]>();
+
+  /**
+   * readFile(译文文档)后延迟重发变更事件的等待时长:预览 tab 从隐藏恢复
+   * 可见时 webview 会重读资源,补 fire 一次确保快照刷新(参考
+   * vscode-comment-translate 的手法,时长亦取其经验值)。
+   */
+  const REFIRE_DELAY_MS = 300;
+  // 每个译文 URI 至多一个待触发的延迟 fire(重复 readFile 合并,不叠加事件)
+  const refireTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const scheduleRefire = (uri: vscode.Uri): void => {
+    const key = uri.toString();
+    const prev = refireTimers.get(key);
+    if (prev !== undefined) {
+      clearTimeout(prev);
+    }
+    const timer = setTimeout(() => {
+      refireTimers.delete(key);
+      change.fire(uri);
+    }, REFIRE_DELAY_MS);
+    refireTimers.set(key, timer);
+  };
 
   /** 惰性建会话:译文 URI →(读源文 + 翻译 + 状态通知)依赖全部注入。 */
   const getSession = (previewUri: vscode.Uri): MarkdownPreviewSession => {
@@ -99,16 +125,75 @@ export function registerMarkdownPreviewFeature(
     return session;
   };
 
+  /**
+   * 取译文快照:TextDocumentContentProvider 与只读 FileSystemProvider 共用的
+   * 单一实现。无轮(首开/重启恢复)则建全量轮(全部块标 pending,快照秒出
+   * 全文原文+行尾 loading 标记,无白屏等待;不送翻的块不标,用户能区分
+   * 「还没翻到」与「不翻」);快照永远用当前轮组装——段序列与状态表严格对齐,
+   * 翻译进行中编辑不会造成段索引漂移。
+   */
+  const provideSnapshot = async (uri: vscode.Uri): Promise<string> => {
+    const session = getSession(uri);
+    // 有轮(渐进刷新重入)时不动,防重复开轮
+    await session.ensureStarted();
+    const round = session.currentRound();
+    return round === null ? '' : buildSnapshot(round.segments, round.blocks);
+  };
+
   const provider: vscode.TextDocumentContentProvider = {
     onDidChange: change.event,
-    async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
-      const session = getSession(uri);
-      // 无轮(首开/重启恢复)则建全量轮;有轮(渐进刷新重入)不动
-      await session.ensureStarted();
-      // 快照永远用当前轮组装:段序列与状态表严格对齐,与重新解析的源文无关,
-      // 翻译进行中编辑不会造成段索引漂移
-      const round = session.currentRound();
-      return round === null ? '' : buildSnapshot(round.segments, round.blocks);
+    provideTextDocumentContent: (uri) => provideSnapshot(uri),
+  };
+
+  /**
+   * 只读 FileSystemProvider:让预览里的相对资源可读。URI 判定:
+   * - 带 query → 译文文档本身,走译文快照(与内容提供方同源);
+   * - 无 query → 预览解析出的相对资源(scheme 保留、path 即本地绝对路径),
+   *   仅换 scheme 映射回磁盘(不做字符串重编码,path 编码原样保留)。
+   * 写操作一律拒绝:{ isReadonly: true } 让 VSCode 在 API 层拦截一次,
+   * provider 内再抛一次作双保险。
+   */
+  const fsProvider: vscode.FileSystemProvider = {
+    // 资源文件的磁盘变更不监听:预览刷新由内容提供方的 change 事件驱动
+    onDidChangeFile: fileChange.event,
+    async readFile(uri: vscode.Uri): Promise<Uint8Array> {
+      if (uri.query.length > 0) {
+        const snapshot = await provideSnapshot(uri);
+        scheduleRefire(uri);
+        return new Uint8Array(Buffer.from(snapshot, 'utf8'));
+      }
+      return vscode.workspace.fs.readFile(uri.with({ scheme: 'file', query: '' }));
+    },
+    async stat(uri: vscode.Uri): Promise<vscode.FileStat> {
+      if (uri.query.length > 0) {
+        const snapshot = await provideSnapshot(uri);
+        return {
+          type: vscode.FileType.File,
+          ctime: 0,
+          mtime: Date.now(),
+          size: Buffer.byteLength(snapshot, 'utf8'),
+        };
+      }
+      return vscode.workspace.fs.stat(uri.with({ scheme: 'file', query: '' }));
+    },
+    async readDirectory(): Promise<[string, vscode.FileType][]> {
+      // 该 scheme 下没有目录语义(预览只按文件路径取资源)
+      return [];
+    },
+    writeFile(): Promise<void> {
+      throw vscode.FileSystemError.NoPermissions('虚拟译文文档及映射资源只读');
+    },
+    delete(): Promise<void> {
+      throw vscode.FileSystemError.NoPermissions('虚拟译文文档及映射资源只读');
+    },
+    rename(): Promise<void> {
+      throw vscode.FileSystemError.NoPermissions('虚拟译文文档及映射资源只读');
+    },
+    createDirectory(): Promise<void> {
+      throw vscode.FileSystemError.NoPermissions('虚拟译文文档及映射资源只读');
+    },
+    watch(): vscode.Disposable {
+      return new vscode.Disposable(() => {});
     },
   };
 
@@ -183,9 +268,21 @@ export function registerMarkdownPreviewFeature(
 
   context.subscriptions.push(
     vscode.workspace.registerTextDocumentContentProvider(MARKDOWN_PREVIEW_SCHEME, provider),
+    // 只读注册:VSCode 在 workspace.fs 层先拦截写操作,provider 内抛错双保险
+    vscode.workspace.registerFileSystemProvider(MARKDOWN_PREVIEW_SCHEME, fsProvider, {
+      isReadonly: true,
+    }),
     change,
     docWatcher,
     languageWatcher,
+    fileChange,
+    // 卸载时清空待触发的延迟 fire 定时器
+    new vscode.Disposable(() => {
+      for (const timer of refireTimers.values()) {
+        clearTimeout(timer);
+      }
+      refireTimers.clear();
+    }),
     openPreviewCmd,
   );
 }
