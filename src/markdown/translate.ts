@@ -16,9 +16,15 @@ export interface TranslateBlocksDeps {
   readonly onBlockSettled?: (index: number, translated: string | undefined) => void;
 }
 
-/** 送翻文本:块内各行的可翻译内容以 \n 拼接(结构前缀不送)。 */
-export function segmentRequestText(lines: readonly { content: string }[]): string {
-  return lines.map((l) => l.content).join('\n');
+/** 送翻文本:块内各行的可翻行内片段以 \n 拼接(结构前缀与保护片段不送)。 */
+export function segmentRequestText(
+  lines: ReadonlyArray<{ parts: ReadonlyArray<{ translatable: boolean; text: string }> }>,
+): string {
+  return lines
+    .flatMap((l) => [...l.parts])
+    .filter((p) => p.translatable)
+    .map((p) => p.text)
+    .join('\n');
 }
 
 /**

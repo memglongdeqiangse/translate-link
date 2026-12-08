@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { parseMarkdownSegments } from '../out/markdown/segments.js';
+import { buildSnapshot } from '../out/markdown/snapshot.js';
 import { translateSegments, createConcurrencyGate } from '../out/markdown/translate.js';
 
 /**
@@ -42,6 +45,49 @@ test('送翻文本:块内各行的内容以 \\n 拼接,前缀不送翻', async (
   const fake = makeFakeTranslate();
   await translateSegments(segments, { translate: fake.translate, concurrency: 1 });
   assert.deepEqual(fake.calls, ['first item\nsecond item']);
+});
+
+test('送翻文本:行内代码不送翻,两侧文本以 \\n 拼接', async () => {
+  const segments = parseMarkdownSegments('Use the `foo` command here');
+  const fake = makeFakeTranslate();
+  await translateSegments(segments, { translate: fake.translate, concurrency: 1 });
+  assert.deepEqual(fake.calls, ['Use the \n command here']);
+});
+
+test('送翻文本:链接 URL 与 title 不送翻,显示文本照送(保持半角)', async () => {
+  const segments = parseMarkdownSegments('See [the docs](https://example.com/a?b=1 "Docs") now');
+  const fake = makeFakeTranslate();
+  await translateSegments(segments, { translate: fake.translate, concurrency: 1 });
+  const sent = fake.calls[0];
+  assert.equal(sent, 'See \nthe docs\n now');
+  assert.ok(!sent.includes('https://example.com'), 'URL 不得出现在送翻文本');
+  assert.ok(!sent.includes('Docs"'), '链接 title 不得出现在送翻文本');
+});
+
+test('送翻文本:粗体/斜体标记不送翻,只送内文', async () => {
+  const segments = parseMarkdownSegments('This is **very important** stuff');
+  const fake = makeFakeTranslate();
+  await translateSegments(segments, { translate: fake.translate, concurrency: 1 });
+  const sent = fake.calls[0];
+  assert.equal(sent, 'This is \nvery important\n stuff');
+  assert.ok(!sent.includes('**'), '粗体标记不得送翻');
+});
+
+test('送翻文本:整行图片的块无送翻内容,不发起翻译请求', async () => {
+  const segments = parseMarkdownSegments('![logo](images/logo.png)\n\nreal text');
+  const fake = makeFakeTranslate();
+  const results = await translateSegments(segments, { translate: fake.translate, concurrency: 2 });
+  assert.deepEqual(fake.calls, ['real text']);
+  // 段索引 2(图片行所在块)无译文
+  assert.equal(results.size, 1);
+  assert.ok(!results.has(0));
+});
+
+test('送翻文本:无行内保护片段的行仍整行送翻(不退化为逐 token 拆分)', async () => {
+  const segments = parseMarkdownSegments('Plain sentence without any inline structure.');
+  const fake = makeFakeTranslate();
+  await translateSegments(segments, { translate: fake.translate, concurrency: 1 });
+  assert.deepEqual(fake.calls, ['Plain sentence without any inline structure.']);
 });
 
 test('结构保护段不送翻:只有可翻译块产生翻译调用', async () => {
@@ -115,4 +161,53 @@ test('全局并发闸门:任务失败也要释放槽位,不堵死后续翻译', 
   await assert.rejects(() => gate.run(failing), /模拟失败/);
   // 槽位已释放:第二个任务能正常通过
   assert.equal(await gate.run(() => Promise.resolve('ok')), 'ok');
+});
+
+// ── 真实 README 端到端(解析 → 逐块送翻 → 快照组装) ──────────────────────
+
+/** 逐行加前缀的确定性假翻译(行数守恒),模拟 LLM 逐行翻译行为。 */
+function prefixEachLine(prefix) {
+  return async (text) => text.split('\n').map((line) => `${prefix}${line}`).join('\n');
+}
+
+const readmePath = fileURLToPath(new URL('./fixtures/sample-readme.md', import.meta.url));
+const readmeSource = readFileSync(readmePath, 'utf8');
+
+test('真实 README:未翻译时快照无损还原原文', () => {
+  const segments = parseMarkdownSegments(readmeSource);
+  assert.equal(buildSnapshot(segments, new Map()), readmeSource);
+});
+
+test('真实 README:端到端翻译后行内元素完好(代码/URL/图片/标记/表格结构)', async () => {
+  const segments = parseMarkdownSegments(readmeSource);
+  const results = await translateSegments(segments, {
+    translate: prefixEachLine('[译]'),
+    concurrency: 4,
+  });
+  const snapshot = buildSnapshot(segments, results);
+  // 行数不变:同步滚动与结构稳定的前提
+  assert.equal(snapshot.split('\n').length, readmeSource.split('\n').length);
+  // 行内代码原样
+  assert.ok(snapshot.includes('`npm install sample-project`'));
+  assert.ok(snapshot.includes('`sample`'));
+  assert.ok(snapshot.includes('`--watch`'));
+  assert.ok(snapshot.includes('`package.json`'));
+  // 链接 URL 与 title 原样(半角,不被翻译)
+  assert.ok(snapshot.includes('https://docs.example.com/sample "Official docs"'));
+  assert.ok(snapshot.includes('https://example.com/faq'));
+  // 图片(含 badge)整体原样
+  assert.ok(snapshot.includes('![Build Status](https://img.shields.io/badge/build-passing-brightgreen)'));
+  assert.ok(snapshot.includes('[![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://ci.example.com/sample)'));
+  // 粗/斜体标记回填且与译文紧贴(标记内不插空格)
+  assert.ok(snapshot.includes('**[译]Note:**'));
+  assert.ok(snapshot.includes('**[译]sample project**'));
+  assert.ok(snapshot.includes('*[译]useful things*'));
+  // 链接显示文本被翻译
+  assert.ok(snapshot.includes('[译]the documentation'));
+  assert.ok(snapshot.includes('[译]the FAQ'));
+  // 围栏代码块与表格分隔行原样
+  assert.ok(snapshot.includes('sample --watch src/'));
+  assert.ok(snapshot.includes('| --- | --- | --- | --- |'));
+  // 块级结构:front matter 与围栏不进送翻文本
+  assert.ok(snapshot.includes('title: Sample Project'));
 });

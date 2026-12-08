@@ -109,13 +109,27 @@ export async function run(): Promise<void> {
     );
 
     // 临时 Markdown 源文件：结构保护元素(代码块/front matter)+ 可翻译文本
+    // + 行内元素（行内代码/链接，验证 T2 行内结构保护在预览快照中完好）
     const tmpDir = path.join(os.tmpdir(), `translate-link-t2-${Date.now()}`);
     const mdUri = vscode.Uri.file(path.join(tmpDir, 'sample.md'));
     await vscode.workspace.fs.createDirectory(vscode.Uri.file(tmpDir));
     await vscode.workspace.fs.writeFile(
       mdUri,
       Buffer.from(
-        '---\ntitle: Sample\n---\n\n# Hello\n\nSome intro text.\n\n```js\nconst a = 1;\n```\n',
+        [
+          '---',
+          'title: Sample',
+          '---',
+          '',
+          '# Hello',
+          '',
+          'Use the `foo --bar` command, see [the docs](https://example.com/docs) for details.',
+          '',
+          '```js',
+          'const a = 1;',
+          '```',
+          '',
+        ].join('\n'),
         'utf8',
       ),
     );
@@ -130,6 +144,12 @@ export async function run(): Promise<void> {
     assert.ok(previewText.includes('title: Sample'), 'front matter 应原样保留');
     assert.ok(previewText.includes('const a = 1;'), '围栏代码块应原样保留');
     assert.ok(previewText.includes('# Hello'), '未翻译块保留原文占位');
+    // 行内元素完好：行内代码与链接 URL 原样出现在预览快照中
+    assert.ok(previewText.includes('`foo --bar`'), '行内代码应原样保留');
+    assert.ok(
+      previewText.includes('https://example.com/docs'),
+      '链接 URL 应原样保留（半角）',
+    );
 
     // 端到端：执行命令应打开锁定预览（markdown.showLockedPreviewToSide）且不抛错
     await vscode.commands.executeCommand('translateLink.openMarkdownPreview', mdUri);
