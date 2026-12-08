@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { countRequestableBlocks, shouldConfirmBlockCount } from './markdown/confirm.js';
 import { parseMarkdownSegments, type MdSegment } from './markdown/segments.js';
 import { buildSnapshot } from './markdown/snapshot.js';
 import { createConcurrencyGate, translateSegments } from './markdown/translate.js';
@@ -15,6 +16,9 @@ import type { TranslateResult } from './types.js';
  * - 打开方式:`openTextDocument(译文URI)` 装载虚拟文档,再执行内置 Markdown
  *   扩展的 `markdown.showLockedPreviewToSide`(锁定预览,不跟随编辑器切换)。
  *   该命令非公开 API,但被多个流行扩展使用,是本方案的已知约定。
+ * - 成本确认(#6):命令执行时先纯解析统计可翻译块数(不发请求),超过
+ *   `markdown.confirmThreshold`(默认 300)时弹「翻译/取消」确认,取消则
+ *   本次不开预览、不发任何请求;阈值 0 关闭确认。
  *
  * T1 快照策略为简化版:不做 loading 标记(#4)、不做编辑跟随(#7)、
  * 不注册 FileSystemProvider(资源映射是 #5,图片裂可接受)。
@@ -40,6 +44,8 @@ export interface MarkdownPreviewDeps {
   translate(text: string): Promise<TranslateResult>;
   /** 全局并发上限(translateLink.markdown.concurrency) */
   getConcurrency(): number;
+  /** 成本确认阈值(translateLink.markdown.confirmThreshold,0 = 关闭确认) */
+  getConfirmThreshold(): number;
 }
 
 export function registerMarkdownPreviewFeature(
@@ -117,6 +123,21 @@ export function registerMarkdownPreviewFeature(
       if (source === undefined) {
         vscode.window.showInformationMessage('Markdown 翻译预览:请先打开一个 Markdown 文件');
         return;
+      }
+      // 成本确认:先纯解析统计可翻译块数(不发任何请求),
+      // 超过阈值时弹确认;块数即预计请求数(逐块独立送翻)
+      const sourceDoc = await vscode.workspace.openTextDocument(source);
+      const blockCount = countRequestableBlocks(parseMarkdownSegments(sourceDoc.getText()));
+      if (shouldConfirmBlockCount(blockCount, deps.getConfirmThreshold())) {
+        const proceed = await vscode.window.showInformationMessage(
+          `此文档约 ${blockCount} 个可翻译块,将发起 ${blockCount} 次 LLM 请求,是否继续?`,
+          '翻译',
+          '取消',
+        );
+        if (proceed !== '翻译') {
+          // 取消(或直接关掉通知):本次不开预览、不发任何请求;下次执行命令重新询问
+          return;
+        }
       }
       const previewUri = buildPreviewUri(source);
       // 先装载虚拟文档(触发 provider 首开与后台翻译),再开锁定预览

@@ -78,6 +78,7 @@ export function activate(context: vscode.ExtensionContext): void {
         to: readConfig<LangCode>('targetLanguage', 'en'),
       }),
     getConcurrency: () => readConfig<number>('markdown.concurrency', 4),
+    getConfirmThreshold: () => readConfig<number>('markdown.confirmThreshold', 300),
   });
 
   // 状态栏（左侧对齐）：图标 + 目标语言短名，点击切换目标语言
