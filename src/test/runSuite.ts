@@ -12,7 +12,9 @@ async function main(): Promise<void> {
     await runTests({
       extensionDevelopmentPath: repoRoot,
       extensionTestsPath: path.join(repoRoot, 'out', 'test', 'suite', 'extension.js'),
-      launchArgs: ['--disable-extensions'],
+      // 打开 fixture workspace：settings.json 把 baseUrl 指向 127.0.0.1:1，
+      // LLM 请求确定性立即失败（连接拒绝），悬停应显示错误卡片而非等超时
+      launchArgs: ['--disable-extensions', path.join(repoRoot, 'test', 'fixtures', 'hover-ws')],
     });
   } catch (err) {
     console.error('扩展宿主测试失败：', err);
