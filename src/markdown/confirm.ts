@@ -6,7 +6,7 @@
  * 时弹信息通知让用户确认;阈值 0 或以下视为关闭确认,直接开翻。
  */
 import type { MdSegment } from './segments.js';
-import { segmentRequestText } from './translate.js';
+import { collectJobs } from './translate.js';
 
 /**
  * 确认判断:可翻译块数超过阈值时需要先确认。
@@ -18,12 +18,9 @@ export function shouldConfirmBlockCount(blockCount: number, threshold: number): 
 }
 
 /**
- * 统计可翻译块数:实际会送翻的块(与块翻译调度同一口径,因此块数即
- * 预计 LLM 请求数;内容全空白的块送翻无意义,不计入)。
+ * 统计可翻译块数:实际会送翻的块(与块翻译调度 collectJobs 同一口径,
+ * 因此块数即预计 LLM 请求数;内容全空白的块送翻无意义,不计入)。
  */
 export function countRequestableBlocks(segments: readonly MdSegment[]): number {
-  return segments.filter(
-    (segment) =>
-      segment.kind === 'translatable' && segmentRequestText(segment.lines).trim().length > 0,
-  ).length;
+  return collectJobs(segments).length;
 }
