@@ -1,8 +1,12 @@
 import * as vscode from 'vscode';
 import { countRequestableBlocks, shouldConfirmBlockCount } from './markdown/confirm.js';
-import { parseMarkdownSegments, type MdSegment } from './markdown/segments.js';
-import { buildSnapshot, type BlockState } from './markdown/snapshot.js';
-import { collectJobs, createConcurrencyGate, translateSegments } from './markdown/translate.js';
+import {
+  createMarkdownPreviewSession,
+  type MarkdownPreviewSession,
+} from './markdown/follow.js';
+import { parseMarkdownSegments } from './markdown/segments.js';
+import { buildSnapshot } from './markdown/snapshot.js';
+import { createConcurrencyGate } from './markdown/translate.js';
 import type { TranslateResult } from './types.js';
 
 /**
@@ -13,6 +17,17 @@ import type { TranslateResult } from './types.js';
  *   同时后台逐块送翻;每块终态即 fire 变更事件渐进刷新——成功块回填译文,
  *   失败块(自动重试 1 次后仍失败)保留原文+行尾 ⚠️ 警告标记,失败原因由
  *   注入的 translate 入口(translateCached)写入 "Translate Link" 输出通道。
+ * - **编辑跟随(#7)**:监听源 Markdown 文件的 `onDidChangeTextDocument`
+ *   (译文 scheme 自身的变更不算),500ms 防抖窗口内多次编辑只触发一次重翻;
+ *   重翻按最新文档重解析,未变块(相同送翻文本)直接回填旧译文——零请求、
+ *   无 loading 闪烁,变化块走正常翻译(渐进、可失败重试)。
+ * - **语言联动(#7)**:监听 `translateLink.targetLanguage` / `sourceLanguage`
+ *   配置变化,已打开的预览译文整体作废并立即重翻(单飞缓存 key 已含 from/to,
+ *   切回旧语言时未变块命中缓存、零真实请求)。此监听与 extension.ts 里刷新
+ *   状态栏的 onDidChangeConfiguration 各司其职,互不重复。
+ * - **过期任务丢弃(#7)**:每次重翻建新轮并递增代次,旧轮任务的迟到回调
+ *   直接丢弃——翻译进行中编辑源文档不会发生段索引漂移污染与幽灵刷新
+ *   (调度细节见 markdown/follow.ts)。
  * - 译文 URI 的 path 与源文件绝对路径一致(内置预览据此同步滚动),
  *   源 URI 放 query(URL 编码)。
  * - 打开方式:`openTextDocument(译文URI)` 装载虚拟文档,再执行内置 Markdown
@@ -22,7 +37,7 @@ import type { TranslateResult } from './types.js';
  *   `markdown.confirmThreshold`(默认 300)时弹「翻译/取消」确认,取消则
  *   本次不开预览、不发任何请求;阈值 0 关闭确认。
  *
- * 不做:编辑跟随(#7)、不注册 FileSystemProvider(资源映射是 #5,图片裂可接受)。
+ * 不做:不注册 FileSystemProvider(资源映射是 #5,图片裂可接受)。
  */
 
 /** 虚拟译文文档的 URI scheme。 */
@@ -53,69 +68,77 @@ export function registerMarkdownPreviewFeature(
   context: vscode.ExtensionContext,
   deps: MarkdownPreviewDeps,
 ): void {
-  // 每个译文 URI 的翻译进度:段索引 → 块状态(pending/translated/failed)
-  const translations = new Map<string, Map<number, BlockState>>();
-  // 已发起后台翻译的译文 URI(同一预览只发一轮,编辑跟随重翻是 #7)
-  const started = new Set<string>();
+  // 每个译文 URI 一个重翻调度会话(编辑跟随防抖、增量复用、语言失效、
+  // 过期丢弃都在会话内,见 markdown/follow.ts)。会话不清理:预览标签关闭
+  // 停任务是 #8 的生命周期范围
+  const sessions = new Map<string, MarkdownPreviewSession>();
   // 全局并发闸门:多文档同时预览时总并发仍受配置约束
   const gate = createConcurrencyGate(deps.getConcurrency);
   const change = new vscode.EventEmitter<vscode.Uri>();
 
-  const provider: vscode.TextDocumentContentProvider = {
-    onDidChange: change.event,
-    async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
-      const key = uri.toString();
-      const sourceUri = vscode.Uri.parse(decodeURIComponent(uri.query));
-      // 源文档经 VSCode 文档池缓存,T1 会话内源文件不重读盘
-      const sourceDoc = await vscode.workspace.openTextDocument(sourceUri);
-      const segments = parseMarkdownSegments(sourceDoc.getText());
-      const done = translations.get(key) ?? new Map<number, BlockState>();
-      translations.set(key, done);
-      // 首开即把全部送翻块标为 pending:快照秒出全文(原文+行尾 loading 标记),
-      // 无白屏等待;不送翻的块(结构保护、全空白)不标,用户能区分「还没翻到」与「不翻」
-      for (const job of collectJobs(segments)) {
-        if (!done.has(job.index)) {
-          done.set(job.index, { state: 'pending' });
-        }
-      }
-      void startTranslation(key, uri, segments);
-      // 首开(或翻译尚未推进)时快照即全文原文+loading 标记,预览立即有内容
-      return buildSnapshot(segments, done);
-    },
-  };
-
-  /** 后台翻译:同一译文 URI 只发起一轮;每块成功后更新进度并 fire 刷新快照。 */
-  const startTranslation = async (
-    key: string,
-    uri: vscode.Uri,
-    segments: MdSegment[],
-  ): Promise<void> => {
-    if (started.has(key)) {
-      return;
+  /** 惰性建会话:译文 URI →(读源文 + 翻译 + 状态通知)依赖全部注入。 */
+  const getSession = (previewUri: vscode.Uri): MarkdownPreviewSession => {
+    const key = previewUri.toString();
+    let session = sessions.get(key);
+    if (session !== undefined) {
+      return session;
     }
-    started.add(key);
-    const done = translations.get(key);
-    if (done === undefined) {
-      return;
-    }
-    await translateSegments(segments, {
-      concurrency: Math.max(1, deps.getConcurrency()),
+    const sourceUri = vscode.Uri.parse(decodeURIComponent(previewUri.query));
+    session = createMarkdownPreviewSession({
+      // 源文档经 VSCode 文档池缓存,会话内源文件不重读盘,编辑后内容即时可读
+      readSource: async () => (await vscode.workspace.openTextDocument(sourceUri)).getText(),
       translate: (text) =>
         gate
           .run(() => deps.translate(text))
           .then((result) => result.translated),
-      onBlockResult: (index, result) => {
-        // 每块终态(成功或重试后失败)即更新快照并 fire:逐块渐进刷新,
-        // 单块刷新只改自己的状态,其他块的显示不受扰(状态表按段索引隔离)
-        if (result.kind === 'translated') {
-          done.set(index, { state: 'translated', translated: result.translated });
-        } else {
-          done.set(index, { state: 'failed' });
-        }
-        change.fire(uri);
-      },
+      getConcurrency: deps.getConcurrency,
+      // 每次状态表变化(建轮 1 次 + 每块终态 1 次)fire 预览刷新
+      onStateChanged: () => change.fire(previewUri),
     });
+    sessions.set(key, session);
+    return session;
   };
+
+  const provider: vscode.TextDocumentContentProvider = {
+    onDidChange: change.event,
+    async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
+      const session = getSession(uri);
+      // 无轮(首开/重启恢复)则建全量轮;有轮(渐进刷新重入)不动
+      await session.ensureStarted();
+      // 快照永远用当前轮组装:段序列与状态表严格对齐,与重新解析的源文无关,
+      // 翻译进行中编辑不会造成段索引漂移
+      const round = session.currentRound();
+      return round === null ? '' : buildSnapshot(round.segments, round.blocks);
+    },
+  };
+
+  // 编辑跟随:只监听磁盘上的 Markdown 源文档(译文 scheme 自身的变更不算,
+  // 否则自己的 fire 会重新触发重翻形成回环);500ms 防抖在会话内
+  const docWatcher = vscode.workspace.onDidChangeTextDocument((event) => {
+    if (event.document.uri.scheme !== 'file') {
+      return;
+    }
+    if (event.document.languageId !== 'markdown') {
+      return;
+    }
+    const session = sessions.get(buildPreviewUri(event.document.uri).toString());
+    if (session !== undefined) {
+      session.notifySourceEdited();
+    }
+  });
+
+  // 语言联动:目标/源语言变化 → 已打开的预览(已建会话)译文整体作废重翻。
+  // 只检查具体配置键,与 extension.ts 刷新状态栏的监听职责互不重叠
+  const languageWatcher = vscode.workspace.onDidChangeConfiguration((event) => {
+    if (
+      event.affectsConfiguration('translateLink.targetLanguage') ||
+      event.affectsConfiguration('translateLink.sourceLanguage')
+    ) {
+      for (const session of sessions.values()) {
+        session.invalidateTranslations();
+      }
+    }
+  });
 
   const openPreviewCmd = vscode.commands.registerCommand(
     'translateLink.openMarkdownPreview',
@@ -161,6 +184,8 @@ export function registerMarkdownPreviewFeature(
   context.subscriptions.push(
     vscode.workspace.registerTextDocumentContentProvider(MARKDOWN_PREVIEW_SCHEME, provider),
     change,
+    docWatcher,
+    languageWatcher,
     openPreviewCmd,
   );
 }

@@ -174,5 +174,102 @@ export async function run(): Promise<void> {
 
     // 端到端：执行命令应打开锁定预览（markdown.showLockedPreviewToSide）且不抛错
     await vscode.commands.executeCommand('translateLink.openMarkdownPreview', mdUri);
+
+    // ==== Markdown 翻译预览 T4：编辑跟随与语言联动 ====
+    // 前置：虚拟文档已打开，全部可翻译块已到失败终态（原文+行尾 ⚠️；
+    // fixture baseUrl 指向 127.0.0.1:1，翻译确定性失败）。
+    // 编辑跟随只监听「已打开的源文档」的变更事件（onDidChangeTextDocument），
+    // 所以先把源文档显示到编辑器再 applyEdit
+    const sourceDoc = await vscode.workspace.openTextDocument(mdUri);
+    await vscode.window.showTextDocument(sourceDoc);
+
+    // 防抖合并：同一 500ms 防抖窗口内的三次连续编辑，最终只按最新文档重翻一轮
+    // （强断言「只触发一次」在单测；集成断言三次编辑的内容都被最新一轮覆盖、不丢）
+    for (const text of ['Added three.\n\n', 'Added two.\n\n', 'Added one.\n\n']) {
+      const edit = new vscode.WorkspaceEdit();
+      // 行 6 = 'Some intro text.'，在其前插入新段
+      edit.insert(mdUri, new vscode.Position(6, 0), text);
+      await vscode.workspace.applyEdit(edit);
+    }
+
+    // 编辑后约 500ms 防抖重翻：新段落（确定性翻译失败）以原文+行尾警告标记出现。
+    // 轮询期间同时监视未变的失败块（# Hello）是否闪回 loading（不应发生：
+    // 未变块直接回填旧状态，零请求、无 loading 闪烁；单测有强断言，此处为
+    // 采样加强信号——只有实现真的重翻了未变失败块才会出现 loading）
+    let sawUnchangedFlicker = false;
+    const editDeadline = Date.now() + 15_000;
+    let afterEditText = previewDoc.getText();
+    while (!afterEditText.includes('Added one.<span class="tl-warning">') && Date.now() < editDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      afterEditText = previewDoc.getText();
+      if (afterEditText.includes('# Hello<span class="tl-loading"')) {
+        sawUnchangedFlicker = true;
+      }
+    }
+    assert.ok(
+      afterEditText.includes('Added one.<span class="tl-warning">⚠️</span>'),
+      `编辑后 500ms 防抖重翻：新段落应出现（原文+警告标记）：\n${afterEditText}`,
+    );
+    assert.ok(afterEditText.includes('Added two.'), '防抖合并：第二次编辑内容应在重翻结果中');
+    assert.ok(afterEditText.includes('Added three.'), '防抖合并：第三次编辑内容应在重翻结果中');
+    assert.ok(
+      !sawUnchangedFlicker,
+      '未变的失败块在编辑重翻过程中不应回到 loading（增量复用，无闪烁）',
+    );
+    // 未变块保持失败终态（未被重翻），结构保护段不受扰
+    assert.ok(
+      afterEditText.includes('# Hello<span class="tl-warning">⚠️</span>'),
+      '未变的失败块应保持原文+警告标记',
+    );
+    assert.ok(afterEditText.includes('const a = 1;'), '代码块应不受编辑重翻影响');
+
+    // 语言联动：切换目标语言 → 已打开的预览整体作废重翻。
+    // 观察信号：译文虚拟文档收到变更事件（fire 证明重翻已启动；失败环境下
+    // 终态内容与切换前一致，只能靠事件断言「重翻被触发」）
+    let previewChanges = 0;
+    const previewWatcher = vscode.workspace.onDidChangeTextDocument((e) => {
+      if (e.document.uri.toString() === previewUri.toString()) {
+        previewChanges += 1;
+      }
+    });
+    try {
+      await vscode.workspace
+        .getConfiguration('translateLink')
+        .update('targetLanguage', 'zh-CN', vscode.ConfigurationTarget.Global);
+      const langDeadline = Date.now() + 10_000;
+      while (previewChanges === 0 && Date.now() < langDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      assert.ok(previewChanges > 0, '切换目标语言后，已打开的预览应收到刷新（整体重翻）');
+
+      // 等语言重翻到达失败终态（原文+警告）后内容结构完好
+      const stableDeadline = Date.now() + 15_000;
+      let stableText = previewDoc.getText();
+      while (!stableText.includes('# Hello<span class="tl-warning">') && Date.now() < stableDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        stableText = previewDoc.getText();
+      }
+      assert.ok(
+        stableText.includes('# Hello<span class="tl-warning">⚠️</span>'),
+        `语言重翻后内容应恢复「原文+警告」终态：\n${stableText}`,
+      );
+      assert.ok(stableText.includes('Added one.'), '语言重翻不丢编辑后的内容');
+
+      // 切回原目标语言：再次触发重翻（未变块命中缓存的行为由单测覆盖）
+      const changesBeforeSwitchBack = previewChanges;
+      await vscode.workspace
+        .getConfiguration('translateLink')
+        .update('targetLanguage', 'en', vscode.ConfigurationTarget.Global);
+      const backDeadline = Date.now() + 10_000;
+      while (previewChanges === changesBeforeSwitchBack && Date.now() < backDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      assert.ok(
+        previewChanges > changesBeforeSwitchBack,
+        '切回原目标语言也应触发预览重翻（未变块命中缓存，不发请求）',
+      );
+    } finally {
+      previewWatcher.dispose();
+    }
   }
 }

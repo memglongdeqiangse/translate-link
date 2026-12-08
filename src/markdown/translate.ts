@@ -52,16 +52,15 @@ export function collectJobs(segments: readonly MdSegment[]): TranslateJob[] {
 }
 
 /**
- * 翻译全部可翻译块。返回段索引 → 译文的成功表(最终失败块缺席)。
- * worker pool:始终 min(concurrency, 块数) 路并行,取号推进,无块可取时 worker 退出。
+ * 翻译给定的任务集。返回段索引 → 译文的成功表(最终失败块缺席)。
+ * worker pool:始终 min(concurrency, 任务数) 路并行,取号推进,无任务可取时 worker 退出。
  * 失败块自动重试恰好 1 次(单飞缓存失败不缓存,重试是真发起);重试仍失败才终态失败。
+ * 任务集由调用方给定(编辑跟随增量重翻只传变化块,见 markdown/follow.ts)。
  */
-export async function translateSegments(
-  segments: readonly MdSegment[],
+export async function translateJobs(
+  jobs: readonly TranslateJob[],
   deps: TranslateBlocksDeps,
 ): Promise<Map<number, string>> {
-  const jobs = collectJobs(segments);
-
   const results = new Map<number, string>();
   const workers = Math.max(1, Math.min(deps.concurrency, jobs.length));
   let next = 0;
@@ -93,6 +92,17 @@ export async function translateSegments(
   };
   await Promise.all(Array.from({ length: workers }, () => worker()));
   return results;
+}
+
+/**
+ * 翻译全部可翻译块(收集任务后走 translateJobs)。
+ * 返回段索引 → 译文的成功表(最终失败块缺席)。
+ */
+export async function translateSegments(
+  segments: readonly MdSegment[],
+  deps: TranslateBlocksDeps,
+): Promise<Map<number, string>> {
+  return translateJobs(collectJobs(segments), deps);
 }
 
 /**
