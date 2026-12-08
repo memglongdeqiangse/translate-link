@@ -19,7 +19,7 @@ import type { TranslateResult } from './types.js';
  *   失败块(自动重试 1 次后仍失败)保留原文+行尾 ⚠️ 警告标记,失败原因由
  *   注入的 translate 入口(translateCached)写入 "Translate Link" 输出通道。
  * - **调度会话(#7)**:每个译文 URI 一个会话(编辑跟随防抖、增量复用、
- *   语言失效、过期轮丢弃都在会话内,见 markdown/follow.ts)。
+ *   语言联动、过期轮丢弃都在会话内,见 markdown/follow.ts)。
  * - **编辑跟随(#7)**:监听源 Markdown 文件的 `onDidChangeTextDocument`
  *   (译文 scheme 自身的变更不算),500ms 防抖窗口内多次编辑只触发一次重翻;
  *   重翻按最新文档重解析,未变块(相同送翻文本)直接回填旧译文——零请求、
@@ -81,7 +81,7 @@ export function registerMarkdownPreviewFeature(
   context: vscode.ExtensionContext,
   deps: MarkdownPreviewDeps,
 ): void {
-  // 每个译文 URI 一个重翻调度会话(编辑跟随防抖、增量复用、语言失效、
+  // 每个译文 URI 一个重翻调度会话(编辑跟随防抖、增量复用、语言联动、
   // 过期丢弃都在会话内,见 markdown/follow.ts)。预览标签关闭时会话被停止
   // 并移除(见 stopClosedPreviews);重启后恢复的预览标签由 provider 被动
   // 重建会话,重走完整翻译流程

@@ -108,7 +108,7 @@ test('代次守卫:next 递增代次,旧代次不再被视为当前(过期回调
   assert.equal(guard.isCurrent(gen2), true, '新代次是当前代次');
 });
 
-// ==== 重翻计划:增量复用与语言失效 ====
+// ==== 重翻计划:增量复用与语言联动 ====
 
 /** 用旧文与其状态表构造「上一轮」(状态键为旧段索引)。 */
 function roundOf(source, states) {
@@ -221,7 +221,7 @@ test('重翻计划(重复文本):文档里两块相同文本都能命中同一�
   assert.deepEqual(plan.blocks.get(2), { state: 'translated', translated: '[译]same para' });
 });
 
-test('重翻计划(语言失效):旧译文全部作废,已翻块也重进任务表并标 pending', () => {
+test('重翻计划(语言联动):旧译文全部作废,已翻块也重进任务表并标 pending', () => {
   const previous = roundOf('first para\n\nsecond para', [
     [0, { state: 'translated', translated: '[译]first para' }],
     [2, { state: 'failed' }],
@@ -350,7 +350,7 @@ test('会话(增量复用):未变块直接回填旧译文,零请求且从未回�
   assert.ok(stateSnapshots.length > 0, '重翻应有状态通知(快照刷新)');
 });
 
-test('会话(语言失效):invalidateTranslations 使已翻块全部重翻(新语言),切回旧语言命中单飞缓存', async () => {
+test('会话(语言联动):invalidateTranslations 使已翻块全部重翻(新语言),切回旧语言命中单飞缓存', async () => {
   // 组合真实 SingleFlightCache(与 extension.ts 的 translateCached 同机制:key 含 from/to)
   const source = { text: 'first para\n\nsecond para' };
   const loads = [];

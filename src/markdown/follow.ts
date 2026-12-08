@@ -8,7 +8,7 @@
  * - **重翻计划**:对比新旧段序列,未变块(相同送翻文本)直接回填旧译文
  *   (零请求、无 loading 闪烁),变化块产生送翻任务;
  * - **预览会话**:把以上零件与翻译调度组装成单个译文 URI 的完整调度
- *   (防抖合并、增量复用、语言失效、过期丢弃均由其公共接口观察)。
+ *   (防抖合并、增量复用、语言联动、过期丢弃均由其公共接口观察)。
  */
 import { collectFailedJobs } from './lifecycle.js';
 import type { BlockState } from './snapshot.js';
@@ -187,14 +187,14 @@ interface ActiveRound {
 
 /**
  * 构造预览会话。调度规则:
- * - 建轮(ensureStarted / 防抖 / 语言失效)总是「读最新源文 → 重解析 → 重翻计划 →
+ * - 建轮(ensureStarted / 防抖 / 语言联动)总是「读最新源文 → 重解析 → 重翻计划 →
  *   替换当前轮 → fire → 后台翻任务」;快照组装永远用当前轮(段序列与状态表
  *   严格对齐),防翻译进行中编辑造成的段索引漂移;
  * - 每次建轮递增代次,旧轮任务的回调(轮已被替换)直接丢弃——迟到译文不写入、
  *   不 fire,防幽灵刷新;
  * - 建轮前若已有更新代次排队(并发建轮竞态),本代次作废退出;
  * - stop()(预览标签关闭)后会话作废:停发新块请求、丢弃在途回调、清空轮,
- *   后续任何事件(编辑/语言失效/重新装载)不再建轮(重建会话是适配层的职责)。
+ *   后续任何事件(编辑/语言联动/重新装载)不再建轮(重建会话是适配层的职责)。
  */
 export function createMarkdownPreviewSession(deps: MarkdownPreviewSessionDeps): MarkdownPreviewSession {
   const guard = createGenerationGuard();
