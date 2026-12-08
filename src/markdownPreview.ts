@@ -1,23 +1,24 @@
 import * as vscode from 'vscode';
 import { parseMarkdownSegments, type MdSegment } from './markdown/segments.js';
-import { buildSnapshot } from './markdown/snapshot.js';
-import { createConcurrencyGate, translateSegments } from './markdown/translate.js';
+import { buildSnapshot, type BlockState } from './markdown/snapshot.js';
+import { collectJobs, createConcurrencyGate, translateSegments } from './markdown/translate.js';
 import type { TranslateResult } from './types.js';
 
 /**
  * Markdown 翻译预览(vscode 适配层):虚拟译文文档 + 内置预览容器。
  *
  * - 自定义 scheme `translate-link-md` 的 `TextDocumentContentProvider`
- *   提供译文快照:首次调用返回全文**原文**(预览立即有内容),同时后台
- *   逐块送翻;每块完成后 fire 变更事件,快照更新为纯译文(失败块保留原文占位)。
+ *   提供译文快照:首次调用返回全文**原文+行尾 loading 标记**(预览秒开不白屏),
+ *   同时后台逐块送翻;每块终态即 fire 变更事件渐进刷新——成功块回填译文,
+ *   失败块(自动重试 1 次后仍失败)保留原文+行尾 ⚠️ 警告标记,失败原因由
+ *   注入的 translate 入口(translateCached)写入 "Translate Link" 输出通道。
  * - 译文 URI 的 path 与源文件绝对路径一致(内置预览据此同步滚动),
  *   源 URI 放 query(URL 编码)。
  * - 打开方式:`openTextDocument(译文URI)` 装载虚拟文档,再执行内置 Markdown
  *   扩展的 `markdown.showLockedPreviewToSide`(锁定预览,不跟随编辑器切换)。
  *   该命令非公开 API,但被多个流行扩展使用,是本方案的已知约定。
  *
- * T1 快照策略为简化版:不做 loading 标记(#4)、不做编辑跟随(#7)、
- * 不注册 FileSystemProvider(资源映射是 #5,图片裂可接受)。
+ * 不做:编辑跟随(#7)、不注册 FileSystemProvider(资源映射是 #5,图片裂可接受)。
  */
 
 /** 虚拟译文文档的 URI scheme。 */
@@ -46,8 +47,8 @@ export function registerMarkdownPreviewFeature(
   context: vscode.ExtensionContext,
   deps: MarkdownPreviewDeps,
 ): void {
-  // 每个译文 URI 的翻译进度:段索引 → 译文(仅成功块)
-  const translations = new Map<string, Map<number, string>>();
+  // 每个译文 URI 的翻译进度:段索引 → 块状态(pending/translated/failed)
+  const translations = new Map<string, Map<number, BlockState>>();
   // 已发起后台翻译的译文 URI(同一预览只发一轮,编辑跟随重翻是 #7)
   const started = new Set<string>();
   // 全局并发闸门:多文档同时预览时总并发仍受配置约束
@@ -62,10 +63,17 @@ export function registerMarkdownPreviewFeature(
       // 源文档经 VSCode 文档池缓存,T1 会话内源文件不重读盘
       const sourceDoc = await vscode.workspace.openTextDocument(sourceUri);
       const segments = parseMarkdownSegments(sourceDoc.getText());
-      const done = translations.get(key) ?? new Map<number, string>();
+      const done = translations.get(key) ?? new Map<number, BlockState>();
       translations.set(key, done);
+      // 首开即把全部送翻块标为 pending:快照秒出全文(原文+行尾 loading 标记),
+      // 无白屏等待;不送翻的块(结构保护、全空白)不标,用户能区分「还没翻到」与「不翻」
+      for (const job of collectJobs(segments)) {
+        if (!done.has(job.index)) {
+          done.set(job.index, { state: 'pending' });
+        }
+      }
       void startTranslation(key, uri, segments);
-      // 首开(或翻译尚未推进)时快照即全文原文,预览立即有内容
+      // 首开(或翻译尚未推进)时快照即全文原文+loading 标记,预览立即有内容
       return buildSnapshot(segments, done);
     },
   };
@@ -90,11 +98,15 @@ export function registerMarkdownPreviewFeature(
         gate
           .run(() => deps.translate(text))
           .then((result) => result.translated),
-      onBlockSettled: (index, translated) => {
-        if (translated !== undefined) {
-          done.set(index, translated);
-          change.fire(uri);
+      onBlockResult: (index, result) => {
+        // 每块终态(成功或重试后失败)即更新快照并 fire:逐块渐进刷新,
+        // 单块刷新只改自己的状态,其他块的显示不受扰(状态表按段索引隔离)
+        if (result.kind === 'translated') {
+          done.set(index, { state: 'translated', translated: result.translated });
+        } else {
+          done.set(index, { state: 'failed' });
         }
+        change.fire(uri);
       },
     });
   };
