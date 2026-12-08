@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseMarkdownSegments } from '../out/markdown/segments.js';
 import { buildSnapshot } from '../out/markdown/snapshot.js';
-import { translateSegments, translateJobs, createConcurrencyGate } from '../out/markdown/translate.js';
+import { collectJobs, translateJobs, createConcurrencyGate } from '../out/markdown/translate.js';
 
 /**
  * 块翻译调度(纯逻辑,翻译函数注入)单测:
@@ -40,7 +40,7 @@ test('并发约束:6 块 concurrency 2 时峰值不超 2,全部完成', async ()
   const source = ['one', 'two', 'three', 'four', 'five', 'six'].map((n) => `${n} para`).join('\n\n');
   const segments = parseMarkdownSegments(source);
   const fake = makeFakeTranslate();
-  const results = await translateSegments(segments, { translate: fake.translate, concurrency: 2 });
+  const results = await translateJobs(collectJobs(segments), { translate: fake.translate, concurrency: 2 });
   assert.equal(fake.getPeak(), 2, `并发峰值应为 2(实际 ${fake.getPeak()})`);
   assert.equal(results.size, 6);
   assert.equal(results.get(0), '[译]one para');
@@ -49,21 +49,21 @@ test('并发约束:6 块 concurrency 2 时峰值不超 2,全部完成', async ()
 test('送翻文本:块内各行的内容以 \\n 拼接,前缀不送翻', async () => {
   const segments = parseMarkdownSegments('- first item\n- second item');
   const fake = makeFakeTranslate();
-  await translateSegments(segments, { translate: fake.translate, concurrency: 1 });
+  await translateJobs(collectJobs(segments), { translate: fake.translate, concurrency: 1 });
   assert.deepEqual(fake.calls, ['first item\nsecond item']);
 });
 
 test('送翻文本:行内代码不送翻,两侧文本以 \\n 拼接', async () => {
   const segments = parseMarkdownSegments('Use the `foo` command here');
   const fake = makeFakeTranslate();
-  await translateSegments(segments, { translate: fake.translate, concurrency: 1 });
+  await translateJobs(collectJobs(segments), { translate: fake.translate, concurrency: 1 });
   assert.deepEqual(fake.calls, ['Use the \n command here']);
 });
 
 test('送翻文本:链接 URL 与 title 不送翻,显示文本照送(保持半角)', async () => {
   const segments = parseMarkdownSegments('See [the docs](https://example.com/a?b=1 "Docs") now');
   const fake = makeFakeTranslate();
-  await translateSegments(segments, { translate: fake.translate, concurrency: 1 });
+  await translateJobs(collectJobs(segments), { translate: fake.translate, concurrency: 1 });
   const sent = fake.calls[0];
   assert.equal(sent, 'See \nthe docs\n now');
   assert.ok(!sent.includes('https://example.com'), 'URL 不得出现在送翻文本');
@@ -73,7 +73,7 @@ test('送翻文本:链接 URL 与 title 不送翻,显示文本照送(保持半�
 test('送翻文本:粗体/斜体标记不送翻,只送内文', async () => {
   const segments = parseMarkdownSegments('This is **very important** stuff');
   const fake = makeFakeTranslate();
-  await translateSegments(segments, { translate: fake.translate, concurrency: 1 });
+  await translateJobs(collectJobs(segments), { translate: fake.translate, concurrency: 1 });
   const sent = fake.calls[0];
   assert.equal(sent, 'This is \nvery important\n stuff');
   assert.ok(!sent.includes('**'), '粗体标记不得送翻');
@@ -82,7 +82,7 @@ test('送翻文本:粗体/斜体标记不送翻,只送内文', async () => {
 test('送翻文本:整行图片的块无送翻内容,不发起翻译请求', async () => {
   const segments = parseMarkdownSegments('![logo](images/logo.png)\n\nreal text');
   const fake = makeFakeTranslate();
-  const results = await translateSegments(segments, { translate: fake.translate, concurrency: 2 });
+  const results = await translateJobs(collectJobs(segments), { translate: fake.translate, concurrency: 2 });
   assert.deepEqual(fake.calls, ['real text']);
   // 段索引 2(图片行所在块)无译文
   assert.equal(results.size, 1);
@@ -92,7 +92,7 @@ test('送翻文本:整行图片的块无送翻内容,不发起翻译请求', asy
 test('送翻文本:无行内保护片段的行仍整行送翻(不退化为逐 token 拆分)', async () => {
   const segments = parseMarkdownSegments('Plain sentence without any inline structure.');
   const fake = makeFakeTranslate();
-  await translateSegments(segments, { translate: fake.translate, concurrency: 1 });
+  await translateJobs(collectJobs(segments), { translate: fake.translate, concurrency: 1 });
   assert.deepEqual(fake.calls, ['Plain sentence without any inline structure.']);
 });
 
@@ -100,7 +100,7 @@ test('结构保护段不送翻:只有可翻译块产生翻译调用', async () =
   const source = '---\ntitle: x\n---\n\n```js\ncode\n```\n\ntext para';
   const segments = parseMarkdownSegments(source);
   const fake = makeFakeTranslate();
-  const results = await translateSegments(segments, { translate: fake.translate, concurrency: 4 });
+  const results = await translateJobs(collectJobs(segments), { translate: fake.translate, concurrency: 4 });
   assert.deepEqual(fake.calls, ['text para']);
   assert.equal(results.size, 1);
 });
@@ -109,7 +109,7 @@ test('失败块不中断其他块:失败块不进结果表(保留原文),其余�
   const source = 'first para\n\nsecond para\n\nthird para';
   const segments = parseMarkdownSegments(source);
   const fake = makeFakeTranslate({ failTexts: ['second para'] });
-  const results = await translateSegments(segments, { translate: fake.translate, concurrency: 3 });
+  const results = await translateJobs(collectJobs(segments), { translate: fake.translate, concurrency: 3 });
   assert.equal(results.size, 2);
   // 段索引:0=first, 1=空行, 2=second(失败), 3=空行, 4=third
   assert.ok(!results.has(2), '失败块(段索引 2)不应出现在结果表');
@@ -121,7 +121,7 @@ test('失败块自动重试恰好 1 次:该块共发起 2 次,其余块只发起
   const source = 'first para\n\nsecond para\n\nthird para';
   const segments = parseMarkdownSegments(source);
   const fake = makeFakeTranslate({ failTexts: ['second para'] });
-  const results = await translateSegments(segments, { translate: fake.translate, concurrency: 3 });
+  const results = await translateJobs(collectJobs(segments), { translate: fake.translate, concurrency: 3 });
   const count = (text) => fake.calls.filter((c) => c === text).length;
   assert.equal(count('first para'), 1, '成功块只发起 1 次');
   assert.equal(count('second para'), 2, '失败块应重试恰好 1 次(共 2 次发起)');
@@ -134,7 +134,7 @@ test('渐进事件:每块终态回调带索引与结果,重试仍失败给 faile
   const segments = parseMarkdownSegments(source);
   const fake = makeFakeTranslate({ failTexts: ['second para'] });
   const events = [];
-  await translateSegments(segments, {
+  await translateJobs(collectJobs(segments), {
     translate: fake.translate,
     concurrency: 3,
     onBlockResult: (index, result) => {
@@ -156,7 +156,7 @@ test('重试成功:首次失败的块重试后算成功,进结果表且事件为
   // flaky 首次失败,重试(第 2 次发起)成功
   const fake = makeFakeTranslate({ failOnceTexts: ['flaky para'] });
   const events = [];
-  const results = await translateSegments(segments, {
+  const results = await translateJobs(collectJobs(segments), {
     translate: fake.translate,
     concurrency: 2,
     onBlockResult: (index, result) => {
@@ -176,7 +176,7 @@ test('渐进回调顺序:串行时事件按块顺序到达,适配层可据此逐
   const segments = parseMarkdownSegments(source);
   const fake = makeFakeTranslate();
   const order = [];
-  await translateSegments(segments, {
+  await translateJobs(collectJobs(segments), {
     translate: fake.translate,
     concurrency: 1,
     onBlockResult: (index) => {
@@ -190,7 +190,7 @@ test('渐进回调顺序:串行时事件按块顺序到达,适配层可据此逐
 test('concurrency 不小于 1:配置 0 时退化为串行而不是死等', async () => {
   const segments = parseMarkdownSegments('only para');
   const fake = makeFakeTranslate();
-  const results = await translateSegments(segments, { translate: fake.translate, concurrency: 0 });
+  const results = await translateJobs(collectJobs(segments), { translate: fake.translate, concurrency: 0 });
   assert.equal(results.size, 1);
 });
 
@@ -287,11 +287,11 @@ test('真实 README:未翻译时快照无损还原原文', () => {
 
 test('真实 README:端到端翻译后行内元素完好(代码/URL/图片/标记/表格结构)', async () => {
   const segments = parseMarkdownSegments(readmeSource);
-  const results = await translateSegments(segments, {
+  const results = await translateJobs(collectJobs(segments), {
     translate: prefixEachLine('[译]'),
     concurrency: 4,
   });
-  // translateSegments 返回成功译文表,适配层以 BlockState 三态表组装快照(与 T3 口径一致)
+  // translateJobs 返回成功译文表,适配层以 BlockState 三态表组装快照(与 T3 口径一致)
   const blocks = new Map(
     [...results].map(([index, translated]) => [index, { state: 'translated', translated }]),
   );
