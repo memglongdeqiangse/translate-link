@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseMarkdownSegments } from '../out/markdown/segments.js';
-import { translateSegments, createConcurrencyGate } from '../out/markdown/translate.js';
+import { translateSegments, translateJobs, createConcurrencyGate } from '../out/markdown/translate.js';
 
 /**
  * 块翻译调度(纯逻辑,翻译函数注入)单测:
@@ -171,4 +171,55 @@ test('全局并发闸门:任务失败也要释放槽位,不堵死后续翻译', 
   await assert.rejects(() => gate.run(failing), /模拟失败/);
   // 槽位已释放:第二个任务能正常通过
   assert.equal(await gate.run(() => Promise.resolve('ok')), 'ok');
+});
+
+test('任务停止后不再发起新块请求:在途请求不中断,其结果照常返回(结果进缓存无害)', async () => {
+  const jobs = [0, 1, 2, 3].map((i) => ({ index: i, text: `para ${i}` }));
+  let stopped = false;
+  const calls = [];
+  const translate = async (text) => {
+    calls.push(text);
+    if (calls.length === 1) {
+      stopped = true; // 第一块发起即停止(预览关闭)
+      await new Promise((r) => setTimeout(r, 10)); // 模拟在途(无法中断)
+    }
+    return `[译]${text}`;
+  };
+  const results = await translateJobs(jobs, {
+    translate,
+    concurrency: 1,
+    shouldContinue: () => !stopped,
+  });
+  assert.deepEqual(calls, ['para 0'], '停止后其余块不应再发起');
+  assert.equal(results.get(0), '[译]para 0', '在途请求自然结束,结果照常进返回表');
+});
+
+test('任务停止后失败重试也不发起:该块只发起 1 次,直接退出', async () => {
+  let stopped = false;
+  const calls = [];
+  const translate = async (text) => {
+    calls.push(text);
+    await new Promise((r) => setTimeout(r, 5));
+    stopped = true; // 在途请求失败瞬间,预览已关
+    throw new Error('模拟失败');
+  };
+  const results = await translateJobs([{ index: 0, text: 'flaky para' }], {
+    translate,
+    concurrency: 1,
+    shouldContinue: () => !stopped,
+  });
+  assert.equal(calls.length, 1, '停止后重试(也是新请求)不应再发起');
+  assert.equal(results.size, 0, '未终态完成的块不进结果表');
+});
+
+test('translateJobs 只翻传入的任务集:补翻场景只发起失败块的文本', async () => {
+  const jobs = [
+    { index: 2, text: 'second para' },
+    { index: 4, text: 'third para' },
+  ];
+  const fake = makeFakeTranslate();
+  const results = await translateJobs(jobs, { translate: fake.translate, concurrency: 2 });
+  assert.deepEqual(fake.calls, ['second para', 'third para'], '只发起传入的失败块');
+  assert.equal(results.get(2), '[译]second para');
+  assert.equal(results.get(4), '[译]third para');
 });

@@ -7,10 +7,10 @@
  */
 import type { MdSegment } from './segments.js';
 
-/** 块翻译终态:translated(含重试后成功)或 failed(重试仍失败,带失败原因)。 */
+/** 块翻译终态:translated(含重试后成功)或 failed(重试仍失败,带失败原因与送翻文本)。 */
 export type BlockResult =
   | { readonly kind: 'translated'; readonly translated: string }
-  | { readonly kind: 'failed'; readonly error: unknown };
+  | { readonly kind: 'failed'; readonly error: unknown; readonly text: string };
 
 export interface TranslateBlocksDeps {
   /** 带缓存的翻译入口:text → 译文;reject 表示该块翻译失败 */
@@ -19,6 +19,11 @@ export interface TranslateBlocksDeps {
   readonly concurrency: number;
   /** 每块终态(重试后)回调:成功给译文,失败给原因。供适配层渐进刷新快照 */
   readonly onBlockResult?: (index: number, result: BlockResult) => void;
+  /**
+   * 取号前检查:返回 false 时 worker 立即退出,不再发起新的块请求
+   * (预览关闭停任务用;在途请求不中断,由调用侧代次检查丢弃其回调)。
+   */
+  readonly shouldContinue?: () => boolean;
 }
 
 /** 送翻文本:块内各行的可翻译内容以 \n 拼接(结构前缀不送)。 */
@@ -52,21 +57,26 @@ export function collectJobs(segments: readonly MdSegment[]): TranslateJob[] {
 }
 
 /**
- * 翻译全部可翻译块。返回段索引 → 译文的成功表(最终失败块缺席)。
- * worker pool:始终 min(concurrency, 块数) 路并行,取号推进,无块可取时 worker 退出。
- * 失败块自动重试恰好 1 次(单飞缓存失败不缓存,重试是真发起);重试仍失败才终态失败。
+ * 翻译指定送翻任务集(translateSegments 的通用底座,补翻失败块复用:
+ * 传入 collectJobs 的失败子集即可只补 failed)。返回段索引 → 译文的成功表
+ * (最终失败块缺席)。worker pool:始终 min(concurrency, 块数) 路并行,
+ * 取号推进,无块可取时 worker 退出。失败块自动重试恰好 1 次(单飞缓存失败
+ * 不缓存,重试是真发起);重试仍失败才终态失败。
+ * shouldContinue 返回 false 时 worker 立即退出:不再发起新的块请求,
+ * 失败重试(同为新请求)也不发起;在途请求不中断,其回调由调用侧丢弃。
  */
-export async function translateSegments(
-  segments: readonly MdSegment[],
+export async function translateJobs(
+  jobs: readonly TranslateJob[],
   deps: TranslateBlocksDeps,
 ): Promise<Map<number, string>> {
-  const jobs = collectJobs(segments);
-
   const results = new Map<number, string>();
   const workers = Math.max(1, Math.min(deps.concurrency, jobs.length));
   let next = 0;
   const worker = async (): Promise<void> => {
     for (;;) {
+      if (deps.shouldContinue !== undefined && !deps.shouldContinue()) {
+        return; // 任务已停止(预览关闭):不再取号发起新的块请求
+      }
       const no = next;
       next += 1;
       if (no >= jobs.length) {
@@ -79,10 +89,14 @@ export async function translateSegments(
       } catch (firstError) {
         // 首次失败:自动重试恰好 1 次(单飞缓存失败不缓存,重试是真发起)。
         // 重试仍失败才终态失败;每次失败原因都由注入的 translate 入口写入输出通道。
+        // 预览已关:重试也是新的请求,不再发起,直接退出。
+        if (deps.shouldContinue !== undefined && !deps.shouldContinue()) {
+          return;
+        }
         try {
           result = { kind: 'translated', translated: await deps.translate(job.text) };
         } catch (retryError) {
-          result = { kind: 'failed', error: retryError ?? firstError };
+          result = { kind: 'failed', error: retryError ?? firstError, text: job.text };
         }
       }
       if (result.kind === 'translated') {
@@ -93,6 +107,16 @@ export async function translateSegments(
   };
   await Promise.all(Array.from({ length: workers }, () => worker()));
   return results;
+}
+
+/**
+ * 翻译全部可翻译块(等价于 translateJobs(collectJobs(segments), deps))。
+ */
+export async function translateSegments(
+  segments: readonly MdSegment[],
+  deps: TranslateBlocksDeps,
+): Promise<Map<number, string>> {
+  return translateJobs(collectJobs(segments), deps);
 }
 
 /**

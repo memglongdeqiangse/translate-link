@@ -15,12 +15,12 @@ import type { LinePart, MdSegment } from './segments.js';
  * 可翻译块在快照中的呈现状态。
  * - pending:翻译中(含未发起、重试中),原文 + 行尾 loading 标记;
  * - translated:已译,回填译文;
- * - failed:自动重试后仍失败,原文 + 行尾警告标记。
+ * - failed:自动重试后仍失败,原文 + 行尾警告标记;保留送翻文本供聚焦补翻重发。
  */
 export type BlockState =
   | { readonly state: 'pending' }
   | { readonly state: 'translated'; readonly translated: string }
-  | { readonly state: 'failed' };
+  | { readonly state: 'failed'; readonly text: string };
 
 /** loading 转圈标记:空 span,样式由快照顶部注入的 <style> 画出。 */
 export const LOADING_MARK = '<span class="tl-loading"></span>';
