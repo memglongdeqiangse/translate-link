@@ -5,7 +5,7 @@
  * 由快照组装容错)。并发用 worker pool 约束在同一时刻进行中的翻译数;
  * 失败块自动重试恰好 1 次,重试仍失败给 failed 事件(含失败原因)。
  */
-import type { MdSegment } from './segments.js';
+import type { LinePart, MdSegment } from './segments.js';
 
 /** 块翻译终态:translated(含重试后成功)或 failed(重试仍失败,带失败原因与送翻文本)。 */
 export type BlockResult =
@@ -27,9 +27,7 @@ export interface TranslateBlocksDeps {
 }
 
 /** 送翻文本:块内各行的可翻行内片段以 \n 拼接(结构前缀与保护片段不送)。 */
-export function segmentRequestText(
-  lines: ReadonlyArray<{ parts: ReadonlyArray<{ translatable: boolean; text: string }> }>,
-): string {
+export function segmentRequestText(lines: readonly LinePart[]): string {
   return lines
     .flatMap((l) => [...l.parts])
     .filter((p) => p.translatable)
