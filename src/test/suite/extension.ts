@@ -1,4 +1,5 @@
 import * as assert from 'node:assert/strict';
+import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -174,5 +175,229 @@ export async function run(): Promise<void> {
 
     // 端到端：执行命令应打开锁定预览（markdown.showLockedPreviewToSide）且不抛错
     await vscode.commands.executeCommand('translateLink.openMarkdownPreview', mdUri);
+  }
+
+  // ==== Markdown 翻译预览 T6：预览生命周期 ====
+  // 命令幂等聚焦+补翻失败块、关预览标签停后台任务、状态丢失后被动重翻、多文档隔离。
+  // 观测设施：自建「慢而必败」LLM server（接受连接、300ms 后掐断、永不响应）——
+  // 连接计数即 LLM 请求发起数的精确观测点（输出通道没有读取 API，连接事件与
+  // 「[发起]」日志同源）；300ms 延迟制造「在途」窗口，供停任务断言。
+  {
+    let connections = 0;
+    let active = 0;
+    let peak = 0;
+    const resetPeak = (): void => {
+      peak = 0;
+    };
+    const server = net.createServer((socket) => {
+      connections += 1;
+      active += 1;
+      peak = Math.max(peak, active);
+      socket.on('close', () => {
+        active -= 1;
+      });
+      setTimeout(() => socket.destroy(), 300);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const slowBaseUrl = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}/v1`;
+
+    const cfg2 = vscode.workspace.getConfiguration('translateLink');
+    // 记录 workspace 级显式配置，finally 恢复（避免弄脏 fixture 的 settings.json）
+    const inspectWorkspace = <T>(key: string): T | undefined =>
+      cfg2.inspect<T>(key)?.workspaceValue;
+    const originalBaseUrl = inspectWorkspace<string>('llm.baseUrl');
+
+    await cfg2.update('llm.baseUrl', slowBaseUrl, vscode.ConfigurationTarget.Workspace);
+    await cfg2.update('markdown.concurrency', 1, vscode.ConfigurationTarget.Workspace);
+
+    // 轮询等待直到 probe 返回非 undefined（超时抛错，附诊断上下文）
+    const waitFor = async <T>(
+      what: string,
+      probe: () => T | undefined,
+      timeoutMs = 15_000,
+    ): Promise<T> => {
+      const deadline = Date.now() + timeoutMs;
+      for (;;) {
+        const value = probe();
+        if (value !== undefined) {
+          return value;
+        }
+        if (Date.now() > deadline) {
+          throw new Error(`等待超时：${what}`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    };
+
+    // 枚举当前打开的 Markdown 预览标签（内置预览是 webview tab，viewType
+    // 在 tabs API 中呈现为 "mainThreadWebview-markdown.preview"）
+    const previewTabs = (): vscode.Tab[] =>
+      vscode.window.tabGroups.all
+        .flatMap((g) => g.tabs)
+        .filter((t) => {
+          const input = t.input as { viewType?: string } | undefined;
+          return input?.viewType !== undefined && input.viewType.includes('markdown.preview');
+        });
+
+    const closeAllPreviewTabs = async (): Promise<void> => {
+      const tabs = previewTabs();
+      if (tabs.length > 0) {
+        await vscode.window.tabGroups.close(tabs);
+      }
+      await waitFor(
+        '预览标签全部关闭',
+        () => (previewTabs().length === 0 ? true : undefined),
+        10_000,
+      );
+    };
+
+    // 命令超时保护：若错误地弹了成本确认（测试环境无人点按钮），命令会悬挂
+    const withTimeout = (what: string, ms: number, run: () => Thenable<unknown>): Promise<void> => {
+      return Promise.race([
+        Promise.resolve(run()).then(() => undefined),
+        new Promise<void>((_, reject) =>
+          setTimeout(() => reject(new Error(`超时：${what}`)), ms),
+        ),
+      ]);
+    };
+
+    const tmpDir = path.join(os.tmpdir(), `translate-link-t6-${Date.now()}`);
+    const writeMd = async (name: string, content: string): Promise<vscode.Uri> => {
+      const uri = vscode.Uri.file(path.join(tmpDir, name));
+      await vscode.workspace.fs.createDirectory(vscode.Uri.file(tmpDir));
+      await vscode.workspace.fs.writeFile(uri, Buffer.from(content, 'utf8'));
+      return uri;
+    };
+
+    try {
+      // T1 段落留下的预览标签先关掉，保证本段落标签计数干净
+      await closeAllPreviewTabs();
+
+      // -- 1. 命令幂等：同一文档重复执行 → 聚焦已有预览，不开第二个；聚焦时补翻失败块 --
+      const docA = await writeMd(
+        'alpha.md',
+        '# Alpha title\n\nalpha one\n\nalpha two\n\nalpha three\n',
+      );
+      await withTimeout('首开命令', 10_000, () =>
+        vscode.commands.executeCommand('translateLink.openMarkdownPreview', docA).then(() => undefined),
+      );
+      const previewA = await vscode.workspace.openTextDocument(buildPreviewUri(docA));
+      await waitFor('预览标签出现', () => (previewTabs().length === 1 ? true : undefined));
+      // 第一轮：4 块全部失败（慢 server 必败，每块 300ms×2 次请求，串行 ≈ 2.4s）
+      await waitFor(
+        '第一轮失败标记出现',
+        () => (previewA.getText().includes('alpha one<span class="tl-warning">') ? true : undefined),
+        20_000,
+      );
+
+      // 第二次执行命令：把成本确认阈值压到块数以下——若聚焦路径错误地重新弹
+      // 确认，命令会悬挂等待用户点击（测试环境无人点）；命令能按时返回本身就
+      // 是「预览已开不重新弹成本确认」的断言
+      await cfg2.update('markdown.confirmThreshold', 2, vscode.ConfigurationTarget.Workspace);
+      await withTimeout('第二次命令应聚焦完成而不弹成本确认', 10_000, () =>
+        vscode.commands
+          .executeCommand('translateLink.openMarkdownPreview', docA)
+          .then(() => undefined),
+      );
+      assert.equal(previewTabs().length, 1, '重复执行命令不应开出第二个预览标签');
+      // 聚焦时补翻失败块：failed 重置回 pending（行尾 loading 标记重现）
+      await waitFor(
+        '补翻重置 loading 标记',
+        () => (previewA.getText().includes('alpha one<span class="tl-loading">') ? true : undefined),
+      );
+      // 补翻终态：慢 server 仍必败，再次出现失败警告标记
+      await waitFor(
+        '补翻后再次失败标记',
+        () => (previewA.getText().includes('alpha one<span class="tl-warning">') ? true : undefined),
+        20_000,
+      );
+      // 低阈值只为验证聚焦路径不弹确认，用完恢复（后续段落的首开不弹确认）
+      await cfg2.update('markdown.confirmThreshold', undefined, vscode.ConfigurationTarget.Workspace);
+
+      // -- 2. 关预览标签 → 后台翻译任务停止：不再发起新的 LLM 请求 --
+      await closeAllPreviewTabs();
+
+      const docB = await writeMd(
+        'beta.md',
+        'beta one\n\nbeta two\n\nbeta three\n\nbeta four\n',
+      );
+      await withTimeout('beta 预览首开命令', 10_000, () =>
+        vscode.commands.executeCommand('translateLink.openMarkdownPreview', docB).then(() => undefined),
+      );
+      await waitFor('beta 预览标签出现', () => (previewTabs().length === 1 ? true : undefined));
+      // 任务正在后台跑（块 1 在途、其余在闸门排队）：此刻关闭预览标签。
+      // 关闭事件（onDidChangeTabs）与停任务的传播是异步的，留缓冲后取基线
+      await closeAllPreviewTabs();
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      // 等待远超单块完整失败周期（在途 300ms × 首次+重试共 2 次请求）的时长：
+      // 任务若未停，排队的块会继续发起，连接计数必然增长
+      const stoppedAt = connections;
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      assert.equal(
+        connections,
+        stoppedAt,
+        `关闭预览标签后不应再发起新的 LLM 请求（关闭时 ${stoppedAt}，现在 ${connections}）`,
+      );
+
+      // -- 3. 状态丢失后被动重翻（模拟重启后恢复的预览标签）--
+      // 重启后：扩展状态（登记与翻译进度）全部丢失，恢复的预览标签重新向
+      // provider 请求内容。机制等价于对一个从未登记过的译文 URI 直接发起
+      // 内容请求（provider 被动响应、无命令上下文）：重新走翻译流程——
+      // 先出全文原文+loading 快照，再发起 LLM 请求渐进翻
+      const docE = await writeMd('recover.md', 'recover one\n\nrecover two\n');
+      const beforeRecover = connections;
+      const previewE = await vscode.workspace.openTextDocument(buildPreviewUri(docE));
+      const recoveredText = previewE.getText();
+      assert.ok(
+        recoveredText.includes('recover one<span class="tl-loading">'),
+        `恢复的内容请求应重置为原文+loading 标记（重新走翻译流程）：\n${recoveredText}`,
+      );
+      // 状态丢失后重新请求内容即重新发起 LLM 翻译（重译出现）
+      await waitFor('恢复后重新发起翻译', () => (connections > beforeRecover ? true : undefined));
+
+      // -- 4. 多文档：各开预览互不干扰，翻译并发共享全局上限 --
+      await closeAllPreviewTabs();
+      await cfg2.update('markdown.concurrency', 2, vscode.ConfigurationTarget.Workspace);
+      resetPeak();
+      const docC = await writeMd('gamma.md', 'gamma one\n\ngamma two\n\ngamma three\n');
+      const docD = await writeMd('delta.md', 'delta one\n\ndelta two\n\ndelta three\n');
+      await withTimeout('gamma 预览命令', 10_000, () =>
+        vscode.commands.executeCommand('translateLink.openMarkdownPreview', docC).then(() => undefined),
+      );
+      await withTimeout('delta 预览命令', 10_000, () =>
+        vscode.commands.executeCommand('translateLink.openMarkdownPreview', docD).then(() => undefined),
+      );
+      await waitFor('两个文档各开一个预览标签', () => (previewTabs().length === 2 ? true : undefined));
+      const previewC = await vscode.workspace.openTextDocument(buildPreviewUri(docC));
+      const previewD = await vscode.workspace.openTextDocument(buildPreviewUri(docD));
+      // 互不干扰：两文档的翻译各自推进到终态（一文档不阻塞/不清除另一文档）
+      await waitFor(
+        'gamma 失败标记',
+        () => (previewC.getText().includes('gamma one<span class="tl-warning">') ? true : undefined),
+        20_000,
+      );
+      await waitFor(
+        'delta 失败标记',
+        () => (previewD.getText().includes('delta one<span class="tl-warning">') ? true : undefined),
+        20_000,
+      );
+      // 快照按文档隔离：各含各的原文，不串文档
+      assert.ok(previewC.getText().includes('gamma two'), 'gamma 快照应含 gamma 原文');
+      assert.ok(!previewC.getText().includes('delta'), 'gamma 快照不应串入 delta 内容');
+      assert.ok(previewD.getText().includes('delta two'), 'delta 快照应含 delta 原文');
+      assert.ok(!previewD.getText().includes('gamma'), 'delta 快照不应串入 gamma 内容');
+      // 全局并发上限：两文档任务并跑，server 并发峰值不超过 concurrency（2）
+      assert.ok(
+        peak <= 2,
+        `多文档共享全局并发上限，峰值应 ≤ 2（实际 ${peak}）`,
+      );
+    } finally {
+      // 恢复 workspace 配置：显式值写回、未设置项删除 override（不弄脏 fixture）
+      await cfg2.update('llm.baseUrl', originalBaseUrl, vscode.ConfigurationTarget.Workspace);
+      await cfg2.update('markdown.concurrency', undefined, vscode.ConfigurationTarget.Workspace);
+      await cfg2.update('markdown.confirmThreshold', undefined, vscode.ConfigurationTarget.Workspace);
+      await closeAllPreviewTabs().catch(() => undefined);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   }
 }
