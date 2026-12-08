@@ -203,6 +203,35 @@ export function createMarkdownPreviewSession(deps: MarkdownPreviewSessionDeps): 
   let starting: Promise<void> | null = null;
   let stopped = false;
 
+  /**
+   * 对指定轮跑送翻任务(建轮与补翻共用,选项口径一致):
+   * - 预览已关(停止):不再取号发起新的块请求,失败重试(同为新请求)也不发起;
+   * - 块终态回调只在「轮未被替换且会话未停」时写入状态并通知:轮已被替换
+   *   (更新代次的编辑/语言重翻)或会话已停 = 旧任务迟到回调,整体丢弃——
+   *   不写入(防段索引漂移污染)、不 fire(防幽灵刷新)。
+   */
+  const runRoundJobs = async (
+    target: ActiveRound,
+    jobs: readonly TranslateJob[],
+  ): Promise<void> => {
+    await translateJobs(jobs, {
+      concurrency: Math.max(1, deps.getConcurrency()),
+      translate: deps.translate,
+      shouldContinue: () => !stopped,
+      onBlockResult: (index, result) => {
+        if (stopped || round !== target) {
+          return;
+        }
+        if (result.kind === 'translated') {
+          target.blocks.set(index, { state: 'translated', translated: result.translated });
+        } else {
+          target.blocks.set(index, { state: 'failed', text: result.text });
+        }
+        deps.onStateChanged();
+      },
+    });
+  };
+
   /** 建轮:读最新源文 → 重解析 → 计划(未变块回填)→ 替换当前轮 → fire → 后台跑任务。 */
   const startRound = async (keepTranslated: boolean): Promise<void> => {
     const generation = guard.next();
@@ -220,25 +249,7 @@ export function createMarkdownPreviewSession(deps: MarkdownPreviewSessionDeps): 
     const target: ActiveRound = { segments, blocks: plan.blocks };
     round = target;
     deps.onStateChanged();
-    void translateJobs(plan.jobs, {
-      concurrency: Math.max(1, deps.getConcurrency()),
-      translate: deps.translate,
-      // 预览已关(停止):不再取号发起新的块请求,失败重试也不发起
-      shouldContinue: () => !stopped,
-      onBlockResult: (index, result) => {
-        // 轮已被替换(更新代次的编辑/语言重翻)或会话已停 = 旧任务迟到回调:
-        // 整体丢弃,不写入(防段索引漂移污染)、不 fire(防幽灵刷新)
-        if (stopped || round !== target) {
-          return;
-        }
-        if (result.kind === 'translated') {
-          target.blocks.set(index, { state: 'translated', translated: result.translated });
-        } else {
-          target.blocks.set(index, { state: 'failed', text: result.text });
-        }
-        deps.onStateChanged();
-      },
-    });
+    void runRoundJobs(target, plan.jobs);
   };
 
   return {
@@ -288,23 +299,7 @@ export function createMarkdownPreviewSession(deps: MarkdownPreviewSessionDeps): 
         target.blocks.set(job.index, { state: 'pending' });
       }
       deps.onStateChanged();
-      await translateJobs(jobs, {
-        concurrency: Math.max(1, deps.getConcurrency()),
-        translate: deps.translate,
-        shouldContinue: () => !stopped,
-        onBlockResult: (index, result) => {
-          // 补翻进行中轮被替换(编辑/语言重翻)或会话已停:迟到回调丢弃
-          if (stopped || round !== target) {
-            return;
-          }
-          if (result.kind === 'translated') {
-            target.blocks.set(index, { state: 'translated', translated: result.translated });
-          } else {
-            target.blocks.set(index, { state: 'failed', text: result.text });
-          }
-          deps.onStateChanged();
-        },
-      });
+      await runRoundJobs(target, jobs);
     },
     currentRound() {
       return round === null ? null : { segments: round.segments, blocks: round.blocks };

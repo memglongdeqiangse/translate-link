@@ -236,13 +236,22 @@ export function registerMarkdownPreviewFeature(
   // 本地化变化,故只做标题差集与等值比对,不解析格式)。打开预览时抓取
   // 新增标签的标题登记,关闭事件按标题与数量配对到登记文档;全部预览标签
   // 关光时未配对上的登记一并停止(单文档场景由此精确覆盖)。
+
+  /**
+   * 判定 tab 是否为内置 Markdown 预览标签(标签枚举与关闭事件过滤共用):
+   * 预览是 webview tab,tab.input 是 RPC 传来的纯数据对象(TabInputWebview
+   * 形态),viewType 形如 'mainThreadWebview-markdown.preview'——不能按
+   * instanceof / 全等匹配,只做子串判定。
+   */
+  const isMarkdownPreviewTab = (tab: vscode.Tab): boolean => {
+    const input = tab.input as { viewType?: string } | undefined;
+    return input?.viewType !== undefined && input.viewType.includes('markdown.preview');
+  };
+
   const markdownPreviewTabLabels = (): string[] =>
     vscode.window.tabGroups.all
       .flatMap((group) => group.tabs)
-      .filter((tab) => {
-        const input = tab.input as { viewType?: string } | undefined;
-        return input?.viewType !== undefined && input.viewType.includes('markdown.preview');
-      })
+      .filter(isMarkdownPreviewTab)
       .map((tab) => tab.label);
 
   /** after 相对 before 多出的第一个标题(多重集合差集)。 */
@@ -283,10 +292,7 @@ export function registerMarkdownPreviewFeature(
 
   const tabsWatcher = vscode.window.tabGroups.onDidChangeTabs((e) => {
     const closedPreviewLabels = e.closed
-      .filter((tab) => {
-        const input = tab.input as { viewType?: string } | undefined;
-        return input?.viewType !== undefined && input.viewType.includes('markdown.preview');
-      })
+      .filter(isMarkdownPreviewTab)
       .map((tab) => tab.label);
     if (closedPreviewLabels.length === 0) {
       return;
