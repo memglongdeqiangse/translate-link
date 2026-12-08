@@ -94,6 +94,11 @@
           "type": "number",
           "default": 4,
           "description": "Markdown 翻译预览的翻译并发数：同时进行中的 LLM 翻译请求上限（多个预览共享同一上限）。调小可减轻服务限流压力，调大可加快整篇翻译速度。"
+        },
+        "translateLink.markdown.confirmThreshold": {
+          "type": "number",
+          "default": 300,
+          "description": "Markdown 翻译预览的成本确认阈值：可翻译块数超过该值时，打开预览前先弹通知确认（显示块数与预计请求数），避免巨型文档带来意外花费。设为 0 关闭确认，直接开始翻译。"
         }
       }
     }

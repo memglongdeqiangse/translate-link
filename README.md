@@ -34,8 +34,10 @@
   - **替换**：用译文替换编辑器中的选中内容（或光标词）。
 - **Markdown 翻译预览**：在 Markdown 文件上执行命令 `Translate Link: 打开 Markdown 翻译预览`（命令面板，或编辑器标题栏的入口按钮——仅 Markdown 文件可见），侧边以**锁定模式**打开 VSCode 内置 Markdown 预览渲染整篇译文，排版（代码高亮、表格、列表）与看原文一致：
   - 可翻译块逐块送翻（并发默认 4，见 `translateLink.markdown.concurrency`），相邻列表项合并、软换行句子不拆；
+  - **成本确认**：可翻译块数超过 `translateLink.markdown.confirmThreshold`（默认 300）时，先弹通知显示块数与预计请求数，确认「翻译」后才开翻；取消则本次不打开预览、不发起任何请求。设为 `0` 关闭确认（本地服务零成本场景不被打断）；
   - **结构保护**：YAML front matter、围栏代码块（``` 与 ~~~）、`$$` 数学块、表格分隔行、空行、HTML 标签行原样保留不送翻；标题/引用/列表前缀（`## ` / `> ` / `- ` / `1.`）保留，只翻内容；
-  - 预览先显示原文（秒开不白屏），翻译完成的块随即刷新为译文；失败的块保留原文；
+  - 预览先显示整篇原文（秒开不白屏），翻译中的块行尾带主题色转圈标记；每块译完即刷新为译文、标记消失，其余块不受扰；
+  - 失败的块自动重试 1 次，仍失败则保留原文并在行尾显示 ⚠️ 警告标记（与「还没翻到」的转圈标记区分），失败原因写入 "Translate Link" 输出通道；
   - 翻译走悬停/命令同一个带缓存入口（同文本重复翻译不重复计费）；
   - 预览以锁定模式打开，切到别的文件不会被劫持。
 - 状态栏左侧显示 `$(languages) 译 → <目标语言>`，点击弹出语言列表，即可切换目标语言。
@@ -74,6 +76,7 @@ SecretStorage 走操作系统级凭据存储，不落盘明文；输入空串则
 | `translateLink.hover.enabled` | `true` | 悬停翻译开关 |
 | `translateLink.hover.selectionOnly` | `true` | 选区门控：仅当选区包含鼠标位置时才触发悬停翻译（关掉后悬停任意词都翻译，token 消耗大增） |
 | `translateLink.markdown.concurrency` | `4` | Markdown 翻译预览的翻译并发数（同时进行中的 LLM 请求上限，多个预览共享） |
+| `translateLink.markdown.confirmThreshold` | `300` | Markdown 翻译预览的成本确认阈值：可翻译块数超过时先弹确认（显示块数与预计请求数）；`0` 关闭确认 |
 | `translateLink.targetLanguage` | `en` | 目标语言代码，如 `en`、`zh-CN`、`ja`，也可点击状态栏切换 |
 | `translateLink.sourceLanguage` | `auto` | 源语言代码，`auto` 为自动检测 |
 

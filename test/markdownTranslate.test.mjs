@@ -12,18 +12,24 @@ import { translateSegments, createConcurrencyGate } from '../out/markdown/transl
  */
 
 /** 假翻译函数:记录并发峰值,译文 = 原文加前缀。delay 控制时序。 */
-function makeFakeTranslate({ delayMs = 1, failTexts = [] } = {}) {
+function makeFakeTranslate({ delayMs = 1, failTexts = [], failOnceTexts = [] } = {}) {
   const calls = [];
   let inFlight = 0;
   let peak = 0;
+  const seen = new Map(); // text → 已调用次数:支持「首次失败,重试成功」
   const translate = async (text) => {
     inFlight += 1;
     peak = Math.max(peak, inFlight);
     calls.push(text);
+    const nth = (seen.get(text) ?? 0) + 1;
+    seen.set(text, nth);
     await new Promise((r) => setTimeout(r, delayMs));
     inFlight -= 1;
     if (failTexts.includes(text)) {
       throw new Error('模拟翻译失败');
+    }
+    if (failOnceTexts.includes(text) && nth === 1) {
+      throw new Error('模拟首次失败(重试应成功)');
     }
     return `[译]${text}`;
   };
@@ -111,24 +117,74 @@ test('失败块不中断其他块:失败块不进结果表(保留原文),其余�
   assert.equal(results.get(4), '[译]third para');
 });
 
-test('每块 settle 都回调段索引与结果:成功给译文、失败给 undefined,供适配层渐进刷新快照', async () => {
+test('失败块自动重试恰好 1 次:该块共发起 2 次,其余块只发起 1 次', async () => {
   const source = 'first para\n\nsecond para\n\nthird para';
   const segments = parseMarkdownSegments(source);
   const fake = makeFakeTranslate({ failTexts: ['second para'] });
-  const settled = [];
+  const results = await translateSegments(segments, { translate: fake.translate, concurrency: 3 });
+  const count = (text) => fake.calls.filter((c) => c === text).length;
+  assert.equal(count('first para'), 1, '成功块只发起 1 次');
+  assert.equal(count('second para'), 2, '失败块应重试恰好 1 次(共 2 次发起)');
+  assert.equal(count('third para'), 1, '成功块只发起 1 次');
+  assert.equal(results.size, 2, '重试仍失败,不进结果表');
+});
+
+test('渐进事件:每块终态回调带索引与结果,重试仍失败给 failed(含失败原因),供适配层刷新快照', async () => {
+  const source = 'first para\n\nsecond para\n\nthird para';
+  const segments = parseMarkdownSegments(source);
+  const fake = makeFakeTranslate({ failTexts: ['second para'] });
+  const events = [];
   await translateSegments(segments, {
     translate: fake.translate,
     concurrency: 3,
-    onBlockSettled: (index, translated) => {
-      settled.push([index, translated]);
+    onBlockResult: (index, result) => {
+      events.push([index, result]);
     },
   });
-  // 段索引:0=first(成功), 2=second(失败), 4=third(成功)
-  assert.equal(settled.length, 3);
-  const byIndex = new Map(settled);
-  assert.equal(byIndex.get(0), '[译]first para');
-  assert.equal(byIndex.get(2), undefined);
-  assert.equal(byIndex.get(4), '[译]third para');
+  // 段索引:0=first(成功), 2=second(重试仍失败), 4=third(成功)
+  assert.equal(events.length, 3);
+  const byIndex = new Map(events);
+  assert.deepEqual(byIndex.get(0), { kind: 'translated', translated: '[译]first para' });
+  assert.equal(byIndex.get(2).kind, 'failed', '重试仍失败的块应给 failed 事件');
+  assert.match(String(byIndex.get(2).error), /模拟翻译失败/, 'failed 事件应带失败原因');
+  assert.deepEqual(byIndex.get(4), { kind: 'translated', translated: '[译]third para' });
+});
+
+test('重试成功:首次失败的块重试后算成功,进结果表且事件为 translated', async () => {
+  const source = 'flaky para\n\nnormal para';
+  const segments = parseMarkdownSegments(source);
+  // flaky 首次失败,重试(第 2 次发起)成功
+  const fake = makeFakeTranslate({ failOnceTexts: ['flaky para'] });
+  const events = [];
+  const results = await translateSegments(segments, {
+    translate: fake.translate,
+    concurrency: 2,
+    onBlockResult: (index, result) => {
+      events.push([index, result]);
+    },
+  });
+  // 段索引:0=flaky(重试成功), 2=normal(直接成功)
+  assert.equal(results.get(0), '[译]flaky para', '重试成功的块应进结果表');
+  const byIndex = new Map(events);
+  assert.deepEqual(byIndex.get(0), { kind: 'translated', translated: '[译]flaky para' });
+  assert.deepEqual(byIndex.get(2), { kind: 'translated', translated: '[译]normal para' });
+  assert.equal(fake.calls.filter((c) => c === 'flaky para').length, 2, '重试是第二次发起');
+});
+
+test('渐进回调顺序:串行时事件按块顺序到达,适配层可据此逐块刷新', async () => {
+  const source = 'one para\n\ntwo para\n\nthree para';
+  const segments = parseMarkdownSegments(source);
+  const fake = makeFakeTranslate();
+  const order = [];
+  await translateSegments(segments, {
+    translate: fake.translate,
+    concurrency: 1,
+    onBlockResult: (index) => {
+      order.push(index);
+    },
+  });
+  // 段索引:0=one, 2=two, 4=three;串行下按序终态
+  assert.deepEqual(order, [0, 2, 4]);
 });
 
 test('concurrency 不小于 1:配置 0 时退化为串行而不是死等', async () => {
@@ -184,7 +240,11 @@ test('真实 README:端到端翻译后行内元素完好(代码/URL/图片/标�
     translate: prefixEachLine('[译]'),
     concurrency: 4,
   });
-  const snapshot = buildSnapshot(segments, results);
+  // translateSegments 返回成功译文表,适配层以 BlockState 三态表组装快照(与 T3 口径一致)
+  const blocks = new Map(
+    [...results].map(([index, translated]) => [index, { state: 'translated', translated }]),
+  );
+  const snapshot = buildSnapshot(segments, blocks);
   // 行数不变:同步滚动与结构稳定的前提
   assert.equal(snapshot.split('\n').length, readmeSource.split('\n').length);
   // 行内代码原样

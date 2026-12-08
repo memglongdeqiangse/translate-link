@@ -107,6 +107,12 @@ export async function run(): Promise<void> {
       4,
       'markdown.concurrency 默认值应为 4',
     );
+    // 成本确认阈值(T7):默认 300;0 = 关闭确认由 manifest description 与纯函数单测保证
+    assert.equal(
+      cfg.inspect<number>('markdown.confirmThreshold')?.defaultValue,
+      300,
+      'markdown.confirmThreshold 默认值应为 300',
+    );
 
     // 临时 Markdown 源文件：结构保护元素(代码块/front matter)+ 可翻译文本
     // + 行内元素（行内代码/链接，验证 T2 行内结构保护在预览快照中完好）
@@ -140,7 +146,10 @@ export async function run(): Promise<void> {
     const previewDoc = await vscode.workspace.openTextDocument(previewUri);
     const previewText = previewDoc.getText();
     assert.ok(previewText.length > 0, '虚拟译文文档应非空');
-    // 首开快照为全文原文；fixture baseUrl 指向 127.0.0.1:1，翻译确定性失败，失败块保留原文
+    // 首开快照为全文原文（预览秒开不白屏）；fixture baseUrl 指向 127.0.0.1:1，
+    // 翻译确定性失败（连接拒绝），失败块保留原文。
+    // 首开断言的时序确定性：fetch 的连接拒绝至少要一个 IO 宏任务，
+    // openTextDocument 的 resolve 走微任务链先于此，故首开内容稳定可断言。
     assert.ok(previewText.includes('title: Sample'), 'front matter 应原样保留');
     assert.ok(previewText.includes('const a = 1;'), '围栏代码块应原样保留');
     assert.ok(previewText.includes('# Hello'), '未翻译块保留原文占位');
@@ -150,6 +159,44 @@ export async function run(): Promise<void> {
       previewText.includes('https://example.com/docs'),
       '链接 URL 应原样保留（半角）',
     );
+    // 预览打开瞬间即显示全文：可翻译块行尾带 loading 转圈标记，样式随快照注入
+    assert.ok(
+      previewText.includes('# Hello<span class="tl-loading"></span>'),
+      `首开快照的可翻译块行尾应有 loading 标记：\n${previewText}`,
+    );
+    assert.ok(
+      previewText.includes('for details.<span class="tl-loading"></span>'),
+      `含行内保护片段的段落块行尾也应有 loading 标记：\n${previewText}`,
+    );
+    assert.ok(previewText.includes('<style>'), '标记样式应随快照注入');
+    // 结构保护元素（代码块）与行内保护片段不加标记：用户能区分「还没翻到」与「不翻」
+    assert.ok(!previewText.includes('const a = 1;<span'), '代码块行尾不应有标记');
+    assert.ok(
+      !previewText.includes('--bar`<span') && !previewText.includes('docs)<span'),
+      '行内保护片段尾不应有标记（标记只在行尾）',
+    );
+
+    // 等待后台翻译完成（失败 → 重试 1 次 → 仍失败）并刷新快照：轮询 + 超时兜底
+    const deadline = Date.now() + 15_000;
+    let finalText = previewText;
+    while (
+      !finalText.includes('for details.<span class="tl-warning">') &&
+      Date.now() < deadline
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      finalText = previewDoc.getText();
+    }
+    // 重试仍失败的块：原文保留 + 行尾 ⚠️ 警告标记；行内保护元素不受扰
+    assert.ok(
+      finalText.includes('for details.<span class="tl-warning">⚠️</span>'),
+      `重试后仍失败的块应显示原文+警告标记：\n${finalText}`,
+    );
+    assert.ok(finalText.includes('# Hello'), '失败块原文应保留');
+    assert.ok(finalText.includes('`foo --bar`'), '失败块行内代码应不受扰');
+    assert.ok(finalText.includes('https://example.com/docs'), '失败块链接 URL 应不受扰');
+    // 成功块（此处无：全部失败）与结构保护段不受扰
+    assert.ok(finalText.includes('const a = 1;'), '代码块应不受扰');
+    assert.ok(!finalText.includes('const a = 1;<span'), '代码块行尾最终也不应有标记');
 
     // 端到端：执行命令应打开锁定预览（markdown.showLockedPreviewToSide）且不抛错
     await vscode.commands.executeCommand('translateLink.openMarkdownPreview', mdUri);
