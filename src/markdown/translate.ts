@@ -26,9 +26,15 @@ export interface TranslateBlocksDeps {
   readonly shouldContinue?: () => boolean;
 }
 
-/** 送翻文本:块内各行的可翻译内容以 \n 拼接(结构前缀不送)。 */
-export function segmentRequestText(lines: readonly { content: string }[]): string {
-  return lines.map((l) => l.content).join('\n');
+/** 送翻文本:块内各行的可翻行内片段以 \n 拼接(结构前缀与保护片段不送)。 */
+export function segmentRequestText(
+  lines: ReadonlyArray<{ parts: ReadonlyArray<{ translatable: boolean; text: string }> }>,
+): string {
+  return lines
+    .flatMap((l) => [...l.parts])
+    .filter((p) => p.translatable)
+    .map((p) => p.text)
+    .join('\n');
 }
 
 /** 送翻任务:段索引 + 送翻文本。 */
@@ -57,13 +63,15 @@ export function collectJobs(segments: readonly MdSegment[]): TranslateJob[] {
 }
 
 /**
- * 翻译指定送翻任务集(translateSegments 的通用底座,补翻失败块复用:
- * 传入 collectJobs 的失败子集即可只补 failed)。返回段索引 → 译文的成功表
- * (最终失败块缺席)。worker pool:始终 min(concurrency, 块数) 路并行,
- * 取号推进,无块可取时 worker 退出。失败块自动重试恰好 1 次(单飞缓存失败
- * 不缓存,重试是真发起);重试仍失败才终态失败。
- * shouldContinue 返回 false 时 worker 立即退出:不再发起新的块请求,
- * 失败重试(同为新请求)也不发起;在途请求不中断,其回调由调用侧丢弃。
+ * 翻译给定的任务集(translateSegments 的通用底座)。任务集由调用方给定:
+ * 全量(首开/语言失效)、增量(编辑跟随只传变化块,见 markdown/follow.ts)、
+ * 补翻(聚焦时只传此前失败块)。返回段索引 → 译文的成功表(最终失败块缺席)。
+ * worker pool:始终 min(concurrency, 任务数) 路并行,取号推进,无任务可取时
+ * worker 退出。失败块自动重试恰好 1 次(单飞缓存失败不缓存,重试是真发起);
+ * 重试仍失败才终态失败。
+ * shouldContinue 返回 false 时 worker 立即退出:不再发起新的块请求
+ * (预览关闭停任务),失败重试(同为新请求)也不发起;在途请求不中断
+ * (LLM 超时自然结束,结果进缓存无害),其回调由调用侧代次检查丢弃。
  */
 export async function translateJobs(
   jobs: readonly TranslateJob[],
@@ -110,7 +118,8 @@ export async function translateJobs(
 }
 
 /**
- * 翻译全部可翻译块(等价于 translateJobs(collectJobs(segments), deps))。
+ * 翻译全部可翻译块(收集任务后走 translateJobs)。
+ * 返回段索引 → 译文的成功表(最终失败块缺席)。
  */
 export async function translateSegments(
   segments: readonly MdSegment[],

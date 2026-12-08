@@ -14,12 +14,14 @@
  *   源文件名命名),关闭事件按标题与数量配对到登记文档;全部预览标签关光
  *   时未配对上的登记一并停止(单文档场景由此精确覆盖)。
  *
- * 失效判定用**代次**(每 key 一个递增号):任务句柄发起时捕获当前代次,
- * 每次取号/回调前核对;预览关闭删除登记,关闭后重开分配新代次——旧句柄
- * 即使撞上「同名 key 再次打开」也不会复活(参考实现的 generationId 思路)。
+ * 失效判定用**代次**(每 key 一个递增号):预览关闭删除登记,关闭后重开
+ * 分配新代次——旧代次的任务即使撞上「同名 key 再次打开」也不会复活
+ * (参考实现的 generationId 思路)。任务停发的执行细节(停发新块请求、
+ * 丢弃在途回调)由调度会话实现(markdown/follow.ts 的 stop),本模块只管
+ * 登记与归属判定。
  */
 import type { BlockState } from './snapshot.js';
-import type { TranslateBlocksDeps, TranslateJob } from './translate.js';
+import type { TranslateJob } from './translate.js';
 
 /** open 结果:首开(走完整流程)/ 已开(聚焦已有预览)。 */
 export type OpenResult = 'first-open' | 'already-open';
@@ -110,34 +112,13 @@ export class PreviewLifecycles {
     return doomed;
   }
 
-  /**
-   * 包装块翻译依赖,注入代次检查(关 tab 停任务的实现核心):
-   * - shouldContinue:预览关闭后为 false——worker 不再取号发起新块请求,
-   *   失败重试(也是新请求)同样不发起;
-   * - onBlockResult:预览关闭后整体丢弃(过期回调不更新状态、不 fire)。
-   */
-  guardTask(key: string, deps: TranslateBlocksDeps): TranslateBlocksDeps {
-    const generation = this.entries.get(key)?.generation;
-    const isCurrent = (): boolean => this.entries.get(key)?.generation === generation;
-    const userShouldContinue = deps.shouldContinue;
-    return {
-      ...deps,
-      shouldContinue: userShouldContinue === undefined ? isCurrent : () => userShouldContinue() && isCurrent(),
-      onBlockResult:
-        deps.onBlockResult === undefined
-          ? undefined
-          : (index, result) => {
-              if (isCurrent()) {
-                deps.onBlockResult?.(index, result);
-              }
-            },
-    };
-  }
 }
 
 /**
  * 收集需补翻的失败块(段索引 → 送翻文本):聚焦已有预览时只补 failed,
- * 成功块与翻译中块不动(补翻译不改它们的显示)。
+ * 成功块与翻译中块不动(补翻译不改它们的显示)。送翻文本在块终态失败时
+ * 随状态保留(见 BlockState),不依赖重新解析源文——聚焦补翻不受编辑
+ * 造成的段索引漂移影响。
  */
 export function collectFailedJobs(blocks: ReadonlyMap<number, BlockState>): TranslateJob[] {
   const jobs: TranslateJob[] = [];
