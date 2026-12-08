@@ -30,12 +30,24 @@
         "command": "translateLink.setApiKey",
         "title": "设置 LLM API Key",
         "category": "Translate Link"
+      },
+      {
+        "command": "translateLink.openMarkdownPreview",
+        "title": "打开 Markdown 翻译预览",
+        "category": "Translate Link"
       }
     ],
     "menus": {
       "editor/context": [
         {
           "command": "translateLink.translateSelection",
+          "group": "navigation"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "translateLink.openMarkdownPreview",
+          "when": "resourceLangId == markdown",
           "group": "navigation"
         }
       ]
@@ -77,6 +89,11 @@
           "type": "boolean",
           "default": true,
           "description": "选区门控（默认开）：仅当选区包含鼠标位置时才触发悬停翻译，避免鼠标扫过代码就发起 LLM 调用。关闭后悬停任意词也会翻译，token 消耗会显著增加。"
+        },
+        "translateLink.markdown.concurrency": {
+          "type": "number",
+          "default": 4,
+          "description": "Markdown 翻译预览的翻译并发数：同时进行中的 LLM 翻译请求上限（多个预览共享同一上限）。调小可减轻服务限流压力，调大可加快整篇翻译速度。"
         }
       }
     }

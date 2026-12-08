@@ -1,5 +1,8 @@
 import * as assert from 'node:assert/strict';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { buildPreviewUri, MARKDOWN_PREVIEW_SCHEME } from '../../markdownPreview.js';
 
 /**
  * 在真实扩展宿主内验证用户可观察行为：扩展激活、命令注册、配置默认值。
@@ -92,4 +95,43 @@ export async function run(): Promise<void> {
     new vscode.Position(0, 1),
   );
   assert.deepStrictEqual(hovers, []);
+
+  // ==== Markdown 翻译预览 T1：命令注册、配置默认值、虚拟译文文档可打开 ====
+  {
+    assert.ok(
+      commands.includes('translateLink.openMarkdownPreview'),
+      '命令未注册：translateLink.openMarkdownPreview',
+    );
+    assert.equal(
+      cfg.inspect<number>('markdown.concurrency')?.defaultValue,
+      4,
+      'markdown.concurrency 默认值应为 4',
+    );
+
+    // 临时 Markdown 源文件：结构保护元素(代码块/front matter)+ 可翻译文本
+    const tmpDir = path.join(os.tmpdir(), `translate-link-t2-${Date.now()}`);
+    const mdUri = vscode.Uri.file(path.join(tmpDir, 'sample.md'));
+    await vscode.workspace.fs.createDirectory(vscode.Uri.file(tmpDir));
+    await vscode.workspace.fs.writeFile(
+      mdUri,
+      Buffer.from(
+        '---\ntitle: Sample\n---\n\n# Hello\n\nSome intro text.\n\n```js\nconst a = 1;\n```\n',
+        'utf8',
+      ),
+    );
+
+    // 译文 URI 的虚拟文档可打开且非空（path 与源一致，源 URI 在 query）
+    const previewUri = buildPreviewUri(mdUri);
+    assert.equal(previewUri.scheme, MARKDOWN_PREVIEW_SCHEME);
+    const previewDoc = await vscode.workspace.openTextDocument(previewUri);
+    const previewText = previewDoc.getText();
+    assert.ok(previewText.length > 0, '虚拟译文文档应非空');
+    // 首开快照为全文原文；fixture baseUrl 指向 127.0.0.1:1，翻译确定性失败，失败块保留原文
+    assert.ok(previewText.includes('title: Sample'), 'front matter 应原样保留');
+    assert.ok(previewText.includes('const a = 1;'), '围栏代码块应原样保留');
+    assert.ok(previewText.includes('# Hello'), '未翻译块保留原文占位');
+
+    // 端到端：执行命令应打开锁定预览（markdown.showLockedPreviewToSide）且不抛错
+    await vscode.commands.executeCommand('translateLink.openMarkdownPreview', mdUri);
+  }
 }
