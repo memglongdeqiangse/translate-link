@@ -5,6 +5,8 @@
       "name": "运行扩展",
       "type": "extensionHost",
       "request": "launch",
+      // 已装扩展与开发版同 ID（menglongdeqiangse.translate-link）时，
+      // VSCode 自动以开发版为准、跳过已装副本，无需再 --disable-extension。
       "args": ["--extensionDevelopmentPath=${workspaceFolder}"],
       "outFiles": ["${workspaceFolder}/out/**/*.js"],
       "preLaunchTask": "build"

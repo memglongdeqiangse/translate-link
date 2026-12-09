@@ -1,9 +1,13 @@
 {
   "name": "translate-link",
   "displayName": "Translate Link",
-  "version": "0.1.0",
-  "publisher": "memglongdeqiangse",
+  "version": "0.2.0",
+  "publisher": "menglongdeqiangse",
   "description": "选中即译：选中文本或光标词一键翻译，支持复制译文、替换原文。",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/menglongdeqiangse/translate-link.git"
+  },
   "engines": {
     "vscode": "^1.94.0"
   },
@@ -30,12 +34,24 @@
         "command": "translateLink.setApiKey",
         "title": "设置 LLM API Key",
         "category": "Translate Link"
+      },
+      {
+        "command": "translateLink.openMarkdownPreview",
+        "title": "打开 Markdown 翻译预览",
+        "category": "Translate Link"
       }
     ],
     "menus": {
       "editor/context": [
         {
           "command": "translateLink.translateSelection",
+          "group": "navigation"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "translateLink.openMarkdownPreview",
+          "when": "resourceLangId == markdown",
           "group": "navigation"
         }
       ]
@@ -77,11 +93,22 @@
           "type": "boolean",
           "default": true,
           "description": "选区门控（默认开）：仅当选区包含鼠标位置时才触发悬停翻译，避免鼠标扫过代码就发起 LLM 调用。关闭后悬停任意词也会翻译，token 消耗会显著增加。"
+        },
+        "translateLink.markdown.concurrency": {
+          "type": "number",
+          "default": 4,
+          "description": "Markdown 翻译预览的翻译并发数：同时进行中的 LLM 翻译请求上限（多个预览共享同一上限）。调小可减轻服务限流压力，调大可加快整篇翻译速度。"
+        },
+        "translateLink.markdown.confirmThreshold": {
+          "type": "number",
+          "default": 300,
+          "description": "Markdown 翻译预览的成本确认阈值：可翻译块数超过该值时，打开预览前先弹通知确认（显示块数与预计请求数），避免巨型文档带来意外花费。设为 0 关闭确认，直接开始翻译。"
         }
       }
     }
   },
   "scripts": {
+    "vscode:prepublish": "npm run compile",
     "compile": "tsc -p .",
     "watch": "tsc -p . --watch",
     "test": "tsc -p . && node --test \"test/*.test.mjs\"",
@@ -92,5 +119,8 @@
     "@types/vscode": "^1.94.0",
     "@vscode/test-electron": "^3.1.0",
     "typescript": "^5.6.0"
+  },
+  "dependencies": {
+    "marked": "^15.0.12"
   }
 }

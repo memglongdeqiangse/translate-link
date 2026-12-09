@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { SingleFlightCache } from './cache.js';
 import { registerHoverFeature } from './hover.js';
+import { registerMarkdownPreviewFeature } from './markdownPreview.js';
 import { languageLabel, languageShort, languages } from './languages.js';
 import { getDefaultProvider } from './providers/registry.js';
 import { getTranslatableSelection } from './selection.js';
@@ -28,9 +29,10 @@ export function activate(context: vscode.ExtensionContext): void {
     },
   });
 
-  // 翻译结果缓存（单飞 + LRU 256 条）：命令与 hover 共用。
+  // 翻译结果缓存（单飞 + LRU）：命令与 hover 与 Markdown 预览共用。
   // key 含 baseUrl/model：换服务/换模型后缓存自动失效。
-  const cache = new SingleFlightCache<TranslateResult>(256);
+  // 容量 2048：Markdown 预览按块入缓存，条目数比悬停场景高一个量级。
+  const cache = new SingleFlightCache<TranslateResult>(2048);
   // 输出日志：排查「卡在哪」的第一现场（翻译发起 / 耗时 / 失败原因）
   const channel = vscode.window.createOutputChannel('Translate Link');
   const brief = (s: string): string => (s.length > 60 ? `${s.slice(0, 60)}…` : s);
@@ -65,6 +67,18 @@ export function activate(context: vscode.ExtensionContext): void {
         from: readConfig<LangCode>('sourceLanguage', 'auto'),
         to: readConfig<LangCode>('targetLanguage', 'en'),
       }),
+  });
+
+  // Markdown 翻译预览：虚拟译文文档 + 内置预览渲染，块翻译走同一缓存入口
+  registerMarkdownPreviewFeature(context, {
+    translate: (text) =>
+      translateCached({
+        text,
+        from: readConfig<LangCode>('sourceLanguage', 'auto'),
+        to: readConfig<LangCode>('targetLanguage', 'en'),
+      }),
+    getConcurrency: () => readConfig<number>('markdown.concurrency', 4),
+    getConfirmThreshold: () => readConfig<number>('markdown.confirmThreshold', 300),
   });
 
   // 状态栏（左侧对齐）：图标 + 目标语言短名，点击切换目标语言

@@ -3,5 +3,14 @@
 src/**
 test/**
 node_modules/**
+!node_modules/marked/**
 .gitignore
 out/test/**
+# 仓库文档与构建配置不进 vsix：README.md 由 vsce 自动换成 Marketplace 页面内容，
+# 其余文档只在源码仓里读，装包用户用不到
+docs/**
+AGENTS.md
+GLOSSARY.md
+tsconfig.json
+package-lock.json
+.github/**
