@@ -24,6 +24,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Probe OIDC exchange (temporary diagnostic)
+        run: |
+          set -uo pipefail
+          RESP=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=marketplace.visualstudio.com")
+          TOKEN=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])' <<< "$RESP")
+          for P in menglongdeqiangse memglongdeqiangse; do
+            CODE=$(curl -sS -o /tmp/body -w '%{http_code}' -X POST \
+              -H "Authorization: FederatedToken $TOKEN" \
+              -H "Content-Type: application/json" \
+              -H "Accept: application/json" \
+              -H "User-Agent: vsce" \
+              "https://marketplace.visualstudio.com/_apis/gallery/token?api-version=7.2-preview.1" \
+              -d "{\"publisherName\":\"$P\"}")
+            echo "publisher=$P status=$CODE body=$(cat /tmp/body)"
+          done
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
