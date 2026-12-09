@@ -57,7 +57,7 @@ test('publisher 为 Marketplace 已注册的 menglongdeqiangse', () => {
 
 test('repository 已声明：缺它 vsce 会警告且 README 相对链接失效', () => {
   assert.ok(manifest.repository?.url, 'package.json 应有 repository.url');
-  assert.match(manifest.repository.url, /github\.com\/memglongdeqiangse\/translate-link/);
+  assert.match(manifest.repository.url, /github\.com\/menglongdeqiangse\/translate-link/);
 });
 
 test('vscode:prepublish 存在：否则全新 checkout 打出的 vsix 不含 out/', () => {

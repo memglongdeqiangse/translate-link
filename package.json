@@ -6,7 +6,7 @@
   "description": "选中即译：选中文本或光标词一键翻译，支持复制译文、替换原文。",
   "repository": {
     "type": "git",
-    "url": "https://github.com/memglongdeqiangse/translate-link.git"
+    "url": "https://github.com/menglongdeqiangse/translate-link.git"
   },
   "engines": {
     "vscode": "^1.94.0"
