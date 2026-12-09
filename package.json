@@ -1,7 +1,7 @@
 {
   "name": "translate-link",
   "displayName": "Translate Link",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "memglongdeqiangse",
   "description": "选中即译：选中文本或光标词一键翻译，支持复制译文、替换原文。",
   "engines": {
