@@ -1,0 +1,41 @@
+name: Publish
+
+# 信任发布(Trusted Publishing)：GitHub Actions 用 OIDC 换取 15 分钟有效的
+# Marketplace 凭据，全程不存任何长期密钥（无 PAT、无 repo secret）。
+#
+# 前置：Visual Studio Marketplace 上已为 publisher 配好 Trusted Publishing
+# policy，字段须与本文件严格一致（否则 OIDC 交换被拒）：
+#   仓库       memglongdeqiangse/translate-link
+#   workflow   publish.yml
+#   环境       留空
+#
+# 手动触发：Actions → Publish → Run workflow。
+# 版本号从 package.json 读；已发布过的版本会因重复被 Marketplace 拒绝。
+
+on:
+  workflow_dispatch:
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC 必需：允许本 job 向 GitHub 申请联邦身份令牌
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # out/ 在 .gitignore 里，全新 checkout 没有编译产物。
+      # vsce 会跑 package.json 的 vscode:prepublish（= npm run compile）来补，
+      # 这里再显式编译一次：编译失败要在打包前就红，而不是打出一个没有 JS 的空包。
+      - run: npm run compile
+
+      # 单测与宿主集成测试都需要下载 VSCode，成本高且与本 job 目标无关，
+      # 故此处只保证编译通过；完整测试在本地 npm test 跑。
+      - run: npx --yes @vscode/vsce@4 publish --oidc

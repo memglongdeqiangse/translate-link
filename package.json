@@ -2,8 +2,12 @@
   "name": "translate-link",
   "displayName": "Translate Link",
   "version": "0.2.0",
-  "publisher": "memglongdeqiangse",
+  "publisher": "menglongdeqiangse",
   "description": "选中即译：选中文本或光标词一键翻译，支持复制译文、替换原文。",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/memglongdeqiangse/translate-link.git"
+  },
   "engines": {
     "vscode": "^1.94.0"
   },
@@ -104,6 +108,7 @@
     }
   },
   "scripts": {
+    "vscode:prepublish": "npm run compile",
     "compile": "tsc -p .",
     "watch": "tsc -p . --watch",
     "test": "tsc -p . && node --test \"test/*.test.mjs\"",

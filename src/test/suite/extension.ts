@@ -35,7 +35,7 @@ export async function run(): Promise<void> {
   // 扩展不会自动激活：本扩展没有显式 activationEvents，靠 VSCode 1.74+ 的
   // 命令隐式激活，而测试环境里无人打开命令面板。必须先显式 activate()，
   // 否则命令尚未 registerCommand，断言必失败。
-  const ext = vscode.extensions.getExtension('memglongdeqiangse.translate-link');
+  const ext = vscode.extensions.getExtension('menglongdeqiangse.translate-link');
   assert.ok(ext !== undefined, '扩展未被宿主加载');
   await ext.activate();
 

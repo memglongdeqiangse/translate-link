@@ -47,3 +47,21 @@ test('配置 translateLink.markdown.confirmThreshold 已声明,默认 300,说明
   assert.match(prop.description, /确认/);
   assert.match(prop.description, /0/);
 });
+
+// 发布链路回归锁定：以下三项任一缺失都会让 Marketplace 发布失败或产出装不上的包。
+// 完整 ID 见 menglongdeqiangse.translate-link（Marketplace 上的真实 publisher）。
+
+test('publisher 为 Marketplace 已注册的 menglongdeqiangse', () => {
+  assert.equal(manifest.publisher, 'menglongdeqiangse');
+});
+
+test('repository 已声明：缺它 vsce 会警告且 README 相对链接失效', () => {
+  assert.ok(manifest.repository?.url, 'package.json 应有 repository.url');
+  assert.match(manifest.repository.url, /github\.com\/memglongdeqiangse\/translate-link/);
+});
+
+test('vscode:prepublish 存在：否则全新 checkout 打出的 vsix 不含 out/', () => {
+  // out/ 在 .gitignore 里，CI 上靠 prepublish 现编；缺了它发布出来的是空包。
+  assert.ok(manifest.scripts?.['vscode:prepublish'], '应有 vscode:prepublish 脚本');
+  assert.match(manifest.scripts['vscode:prepublish'], /compile/);
+});
