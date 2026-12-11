@@ -37,7 +37,7 @@
       },
       {
         "command": "translateLink.openMarkdownPreview",
-        "title": "打开 Markdown 翻译预览",
+        "title": "翻译浏览",
         "category": "Translate Link"
       }
     ],
