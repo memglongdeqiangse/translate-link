@@ -13,12 +13,12 @@ const manifest = JSON.parse(
   readFileSync(path.resolve(import.meta.dirname, '../package.json'), 'utf8'),
 );
 
-test('命令「打开 Markdown 翻译预览」已声明且归类 Translate Link', () => {
+test('命令「翻译浏览」已声明且归类 Translate Link', () => {
   const cmd = manifest.contributes.commands.find(
     (c) => c.command === 'translateLink.openMarkdownPreview',
   );
   assert.ok(cmd !== undefined, 'contributes.commands 应包含 translateLink.openMarkdownPreview');
-  assert.equal(cmd.title, '打开 Markdown 翻译预览');
+  assert.equal(cmd.title, '翻译浏览');
   assert.equal(cmd.category, 'Translate Link');
 });
 
